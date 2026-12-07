@@ -48,10 +48,14 @@ for (const [u, , , , , te, ta] of GODAN) {
   add(te, u, TE, v5, 'te-form');
   add(ta, u, TA, v5, 'past');
 }
-add('って', 'く', TE, v5, 'te-form'); // 行く
-add('った', 'く', TA, v5, 'past');
-add('うて', 'う', TE, v5, 'te-form'); // 問う
-add('うた', 'う', TA, v5, 'past');
+for (const k of ['行', 'い', '逝', '往', 'ゆ']) { // 行く and its kin: って/った, not く
+  add(`${k}って`, `${k}く`, TE, v5, 'te-form');
+  add(`${k}った`, `${k}く`, TA, v5, 'past');
+}
+for (const k of ['問', '請', '乞', '恋', '訪', '宣', 'と', 'こ']) { // 問う: うて/うた
+  add(`${k}うて`, `${k}う`, TE, v5, 'te-form');
+  add(`${k}うた`, `${k}う`, TA, v5, 'past');
+}
 add('して', 'する', TE, vs, 'te-form');
 add('した', 'する', TA, vs, 'past');
 add('きて', 'くる', TE, vk, 'te-form');
@@ -71,8 +75,6 @@ for (const [aux, te] of [
 ] as const) {
   add(aux, te, v1 | v5, TE, 'te-aux');
 }
-add('てます', 'てる', 0, v1, 'colloquial polite');
-add('でます', 'でる', 0, v1, 'colloquial polite');
 for (const [aux, te] of [
   ['ちゃう', 'て'], ['じゃう', 'で'], ['ちまう', 'て'], ['じまう', 'で'], ['とく', 'て'], ['どく', 'で']
 ] as const) {
@@ -93,8 +95,12 @@ for (const f of ['ないで', 'なくて', 'なければ', 'なきゃ', 'なく�
   add(f, 'ない', 0, adjI, 'negative form');
 }
 for (const f of ['ず', 'ずに']) add(f, 'ない', 0, adjI, 'literary negative');
-add('ぬ', 'ない', 0, adjI, 'literary negative');
-add('ん', 'ない', 0, adjI, 'colloquial negative');
+for (const f of ['ぬ', 'ん']) {
+  add(f, 'る', 0, v1, 'literary negative');
+  for (const [u, , a] of GODAN) add(`${a}${f}`, u, 0, v5, 'literary negative');
+  add(`せ${f}`, 'する', 0, vs, 'literary negative');
+  add(`こ${f}`, 'くる', 0, vk, 'literary negative');
+}
 
 // ---- masu-stem and polite
 for (const f of ['ます', 'ません', 'ました', 'ませんでした', 'ましょう', 'まして', 'なさい']) {
@@ -102,7 +108,13 @@ for (const f of ['ます', 'ません', 'ました', 'ませんでした', 'ま�
 }
 add('', 'る', MASU, v1, 'masu stem');
 for (const [u, i] of GODAN) add(i, u, MASU, v5, 'masu stem');
-add('い', 'る', MASU, v5, 'masu stem'); // くださる, いらっしゃる, なさる
+// honorific v5aru verbs: masu-stem い instead of り
+for (const [stem, dict] of [
+  ['ください', 'くださる'], ['下さい', '下さる'], ['いらっしゃい', 'いらっしゃる'],
+  ['おっしゃい', 'おっしゃる'], ['仰い', '仰る'], ['なさい', 'なさる'], ['ござい', 'ござる']
+] as const) {
+  add(stem, dict, MASU, v5, 'masu stem');
+}
 add('し', 'する', MASU, vs, 'masu stem');
 add('き', 'くる', MASU, vk, 'masu stem');
 add('来', '来る', MASU, vk, 'masu stem');
@@ -113,8 +125,9 @@ add('じ', 'ずる', MASU, vz, 'zuru');
 add('られる', 'る', v1, v1, 'potential or passive');
 add('れる', 'る', v1, v1, 'potential');
 add('させる', 'る', v1, v1, 'causative');
-add('せる', 'る', v1, v1, 'causative');
 add('される', 'する', v1, vs, 'passive');
+add('さす', 'る', v5, v1, 'short causative');
+add('さす', 'する', v5, vs, 'short causative');
 add('させる', 'する', v1, vs, 'causative');
 add('こられる', 'くる', v1, vk, 'potential or passive');
 add('これる', 'くる', v1, vk, 'potential');

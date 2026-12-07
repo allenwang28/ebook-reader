@@ -121,6 +121,37 @@ test('invariants', () => {
   assert.deepEqual(deinflect('').map((c) => c.text), ['']);
 });
 
+test('no overgeneration', () => {
+  const lacks = (src, text, rule) =>
+    assert.ok(!deinflect(src).some((c) => c.text === text && c.type === RULE[rule]), `${src} -> ${text}`);
+  lacks('なって', 'なく', 'v5');
+  lacks('かった', 'かく', 'v5');
+  lacks('とって', 'とく', 'v5');
+  lacks('ない', 'なる', 'v5');
+  lacks('いい', 'いる', 'v5');
+  lacks('あまい', 'あまる', 'v5');
+  lacks('はやい', 'はやる', 'v5');
+  lacks('しぬ', 'する', 'vs');
+  lacks('買うた', '買う', 'v5');
+});
+
+test('regression positives', () => {
+  has('食べさす', '食べる', 'v1');
+  has('食べさした', '食べる', 'v1');
+  has('食べてます', '食べる', 'v1');
+  has('食べてます', '食べてる', 'v1');
+  has('行って', '行く', 'v5');
+  has('逝った', '逝く', 'v5');
+  has('いらっしゃいます', 'いらっしゃる', 'v5');
+  has('下さい', '下さる', 'v5');
+  has('しません', 'する', 'vs');
+  has('せぬ', 'する', 'vs');
+  has('食べぬ', '食べる', 'v1');
+  has('知らぬ', '知る', 'v5');
+  has('愛さず', '愛する', 'vs');
+  has('食べさせた', '食べる', 'v1');
+});
+
 test('katakana and masks', () => {
   assert.equal(katakanaToHiragana('メンドクサイ'), 'めんどくさい');
   assert.equal(katakanaToHiragana('コーヒー'), 'こーひー');
