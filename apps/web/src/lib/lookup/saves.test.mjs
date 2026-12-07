@@ -577,6 +577,8 @@ test('tap during catch-up survives rebuild', async () => {
 
 	const A = makeHead('試す', 'ためす');
 	assert.equal(await toggleSave(A, ctx()), true);
+	// Give a (wrongly) concurrent flush time to read the outbox and issue its POST.
+	await new Promise((r) => setTimeout(r, 50));
 	// No POST while GET is still pending.
 	assert.deepEqual(
 		calls.map((c) => c.method),
