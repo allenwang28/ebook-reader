@@ -22,13 +22,19 @@ const BATCH_EVENTS = 200;
 const BATCH_BYTES = 512 * 1024;
 const FLUSH_TIMEOUT_MS = 8000;
 const ENDPOINT = '/api/lookups';
+const MAX_LINE_BYTES = 8192; // the server rejects a batch containing a longer line
 
+const encoder = new TextEncoder();
 let dbPromise: Promise<IDBPDatabase> | undefined;
 
 function db(): Promise<IDBPDatabase> {
 	dbPromise ??= openDB(DB_NAME, 1, {
 		upgrade(d) {
 			d.createObjectStore(STORE, { autoIncrement: true });
+		},
+		terminated() {
+			// iOS Safari may drop the connection; reopen on next use.
+			dbPromise = undefined;
 		}
 	});
 	dbPromise.catch(() => {
@@ -37,9 +43,28 @@ function db(): Promise<IDBPDatabase> {
 	return dbPromise;
 }
 
+const lineBytes = (e: LookupEvent) => encoder.encode(JSON.stringify(e) + '\n').length;
+
+/** Truncates `sentence` (by code points) until the event's line fits; undefined if it never will. */
+function fitLine(e: LookupEvent): LookupEvent | undefined {
+	if (lineBytes(e) <= MAX_LINE_BYTES) return e;
+	const points = Array.from(e.sentence);
+	const make = (n: number) => ({ ...e, sentence: points.slice(0, n).join('') });
+	if (lineBytes(make(0)) > MAX_LINE_BYTES) return undefined;
+	let lo = 0;
+	let hi = points.length;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		if (lineBytes(make(mid)) <= MAX_LINE_BYTES) lo = mid;
+		else hi = mid - 1;
+	}
+	return make(lo);
+}
+
 export async function recordLookup(e: Omit<LookupEvent, 'id' | 'at'>): Promise<void> {
 	try {
-		const event: LookupEvent = { ...e, id: crypto.randomUUID(), at: new Date().toISOString() };
+		const event = fitLine({ ...e, id: crypto.randomUUID(), at: new Date().toISOString() });
+		if (!event) return;
 		const tx = (await db()).transaction(STORE, 'readwrite');
 		const store = tx.objectStore(STORE);
 		await store.add(event);
@@ -52,10 +77,9 @@ export async function recordLookup(e: Omit<LookupEvent, 'id' | 'at'>): Promise<v
 		await tx.done;
 	} catch {
 		// Recording must never affect the sheet.
+		dbPromise = undefined;
 	}
 }
-
-const encoder = new TextEncoder();
 
 /** Sends one batch (oldest first); resolves true when the outbox may have more to send. */
 async function sendBatch(doFetch: typeof fetch, timeoutMs: number): Promise<boolean> {
@@ -111,7 +135,9 @@ async function sendBatch(doFetch: typeof fetch, timeoutMs: number): Promise<bool
 let running: Promise<void> | undefined;
 let runAgain = false;
 
-export function flushLookups(deps: { fetch?: typeof fetch; timeoutMs?: number } = {}): Promise<void> {
+export function flushLookups(
+	deps: { fetch?: typeof fetch; timeoutMs?: number; onDrained?: () => void | Promise<void> } = {}
+): Promise<void> {
 	if (running) {
 		runAgain = true;
 		return running;
@@ -125,9 +151,10 @@ export function flushLookups(deps: { fetch?: typeof fetch; timeoutMs?: number } 
 				while (await sendBatch(doFetch, timeoutMs)) {
 					// keep going until the outbox is empty or a request fails
 				}
+				await deps.onDrained?.(); // test hook: the window between "empty" and `running` clearing
 			} while (runAgain);
 		} catch {
-			// never throws
+			dbPromise = undefined; // never throws
 		} finally {
 			running = undefined;
 		}

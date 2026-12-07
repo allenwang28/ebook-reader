@@ -93,14 +93,64 @@ test('450 events -> 200/200/50', async () => {
 	assert.equal(JSON.parse(log[0].lines[0]).surface, 'w0');
 });
 
-test('batches are split under 512 KB', async () => {
-	const big = 'x'.repeat(100_000);
-	for (let i = 0; i < 12; i++) await recordLookup(ev(i, { sentence: big }));
+test('batches are split under 512 KB (lines near the 8 KB cap)', async () => {
+	const big = 'x'.repeat(7000);
+	for (let i = 0; i < 300; i++) await recordLookup(ev(i, { sentence: big }));
 	const log = [];
 	await flushLookups({ fetch: okFetch(log) });
-	assert.ok(log.length >= 3);
-	for (const l of log) assert.ok(new TextEncoder().encode(l.init.body).length <= 512 * 1024);
-	assert.equal(log.reduce((n, l) => n + l.lines.length, 0), 12);
+	assert.ok(log.length >= 4);
+	for (const l of log) {
+		assert.ok(new TextEncoder().encode(l.init.body).length <= 512 * 1024);
+		assert.ok(l.lines.length <= 200);
+	}
+	assert.equal(log.reduce((n, l) => n + l.lines.length, 0), 300);
+});
+
+test('600 realistic events respect the 200-event cap', async () => {
+	for (let i = 0; i < 600; i++) await recordLookup(ev(i, { sentence: 'あ'.repeat(400) }));
+	const log = [];
+	await flushLookups({ fetch: okFetch(log) });
+	assert.deepEqual(log.map((l) => l.lines.length), [200, 200, 200]);
+});
+
+test('oversized sentence is truncated by code points to fit 8,192 bytes', async () => {
+	await recordLookup(ev(1, { sentence: '😀'.repeat(5000) }));
+	const [stored] = await outbox();
+	const bytes = new TextEncoder().encode(JSON.stringify(stored) + '\n').length;
+	assert.ok(bytes <= 8192 && bytes > 8000, String(bytes));
+	assert.match(stored.sentence, /^(?:😀)+$/u);
+});
+
+test('event too big even without a sentence is dropped; outbox keeps flushing', async () => {
+	await recordLookup(ev(1, { sentence: 'x', book: 'b'.repeat(9000) }));
+	assert.equal((await outbox()).length, 0);
+	await recordLookup(ev(2));
+	const log = [];
+	await flushLookups({ fetch: okFetch(log) });
+	assert.equal(log.length, 1);
+});
+
+test('recordLookup swallows IndexedDB failures and recovers', async () => {
+	await recordLookup(ev(1, { book: () => {} })); // DataCloneError inside the transaction
+	assert.equal((await outbox()).length, 0);
+	await recordLookup(ev(2));
+	assert.equal((await outbox()).length, 1);
+});
+
+test('re-run flag: a flush requested after the outbox was found empty still sends new events', async () => {
+	await recordLookup(ev(1));
+	const log = [];
+	let hooked = false;
+	const onDrained = async () => {
+		if (hooked) return;
+		hooked = true;
+		await recordLookup(ev(2));
+		void flushLookups(); // arrives while `running` is still set
+	};
+	await flushLookups({ fetch: okFetch(log), onDrained });
+	assert.equal(log.length, 2);
+	assert.equal(JSON.parse(log[1].lines[0]).surface, 'w2');
+	assert.equal((await outbox()).length, 0);
 });
 
 test('non-200 keeps everything and stops', async () => {
