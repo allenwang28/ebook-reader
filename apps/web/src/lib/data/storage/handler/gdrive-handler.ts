@@ -2,28 +2,51 @@
  * @license BSD-3-Clause
  * Copyright (c) 2026, ッツ Reader Authors
  * All rights reserved.
+ *
+ * ttsu-host: replaces the Google Drive backend with the self-hosted ttsu-host
+ * file store served from the same origin under /api/. The class keeps its
+ * GDrive name so the existing "GDrive" UI wiring (default source, sync target,
+ * export dialogs) works unchanged.
+ *
+ * Layout on the server mirrors the Drive layout: one folder per (sanitized) book
+ * title holding bookdata_/progress_/statistics_/cover_/... files, plus root files
+ * (reading goals). A file id is "<folderId>|<slot>" where slot is the filename up
+ * to its first "_", so ids stay stable across the renames ttsu does on every save.
  */
 
 import type { BookCardProps } from '$lib/components/book-card/book-card-props';
-import { gDriveRefreshEndpoint } from '$lib/data/env';
+import type {
+  BooksDbBookData,
+  BooksDbBookmarkData,
+  BooksDbStatistic
+} from '$lib/data/database/books-db/versions/books-db';
+import { MergeMode } from '$lib/data/merge-mode';
 import { ApiStorageHandler } from '$lib/data/storage/handler/api-handler';
 import { BaseStorageHandler, type ExternalFile } from '$lib/data/storage/handler/base-handler';
 import { StorageKey } from '$lib/data/storage/storage-types';
 import { database, gDriveStorageSource$ } from '$lib/data/store';
-import pLimit from 'p-limit';
+import { ReplicationSaveBehavior } from '$lib/functions/replication/replication-options';
+import { mergeStatistics, updateStatisticToStore } from '$lib/functions/statistic-util';
 
-interface GDriveFile extends ExternalFile {
-  thumbnailLink?: string;
-  parents: string[];
+const ROOT_ID = ':root:';
+const API = '/api';
+
+interface ListResponse {
+  titles: { name: string; files: string[] }[];
+  root: string[];
+}
+
+function slotOf(name: string) {
+  return name.split('_')[0];
+}
+
+function folderParam(folderId: string) {
+  return folderId === ROOT_ID ? '' : folderId;
 }
 
 export class GDriveStorageHandler extends ApiStorageHandler {
-  private baseFileApiUrl = 'https://www.googleapis.com/drive/v3/files';
-
-  private baseUploadApiUrl = 'https://www.googleapis.com/upload/drive/v3/files';
-
   constructor(window: Window) {
-    super(StorageKey.GDRIVE, window, gDriveRefreshEndpoint);
+    super(StorageKey.GDRIVE, window, '');
   }
 
   setInternalSettings(storageSourceName: string) {
@@ -43,52 +66,24 @@ export class GDriveStorageHandler extends ApiStorageHandler {
       try {
         await this.ensureTitle();
 
-        const titles = await this.list(
-          `trashed=false and mimeType='application/vnd.google-apps.folder' and '${this.rootId}' in parents`,
-          'files(id,name),nextPageToken'
-        );
-        const titleIdToName = new Map<string, string>();
+        const list: ListResponse = await this.api('GET', 'list');
 
-        for (let index = 0, { length } = titles; index < length; index += 1) {
-          const title = titles[index];
-          const desanitizedTitle = BaseStorageHandler.desanitizeFilename(title.name);
+        for (let index = 0, { length } = list.titles; index < length; index += 1) {
+          const { name, files } = list.titles[index];
+          const title = BaseStorageHandler.desanitizeFilename(name);
 
-          this.titleToId.set(desanitizedTitle, title.id);
-          titleIdToName.set(title.id, desanitizedTitle);
-        }
-
-        if (titles.length) {
-          const titleIdChunks = [];
-
-          for (let index = 0, { length } = titles; index < length; index += 50) {
-            titleIdChunks.push(titles.slice(index, index + 50).map((title) => title.id));
-          }
-
-          const listLimiter = pLimit(1);
-          const listTasks: Promise<void>[] = [];
-
-          titleIdChunks.forEach((titleIdChunk) =>
-            listTasks.push(
-              listLimiter(async () => {
-                this.setTitleData(
-                  this.groupExternalFiles(
-                    await this.list(
-                      `trashed=false and ('${titleIdChunk.join(`' in parents or '`)}' in parents)`,
-                      'files(id,name,thumbnailLink,parents),nextPageToken'
-                    ),
-                    titleIdToName
-                  )
-                );
-              })
-            )
+          this.titleToId.set(title, name);
+          this.setTitleData(
+            title,
+            files.map((fileName) => ServerFile(name, fileName))
           );
-
-          await Promise.all(listTasks).catch((error) => {
-            listLimiter.clearQueue();
-            throw error;
-          });
         }
 
+        for (let index = 0, { length } = list.root; index < length; index += 1) {
+          this.setRootFile(list.root[index], ServerFile(ROOT_ID, list.root[index]));
+        }
+
+        this.rootFileListFetched = true;
         this.dataListFetched = true;
       } catch (error) {
         this.clearData();
@@ -99,12 +94,10 @@ export class GDriveStorageHandler extends ApiStorageHandler {
     return [...this.titleToBookCard.values()];
   }
 
-  protected async ensureTitle(
-    name = BaseStorageHandler.rootName,
-    parent = 'root',
-    readOnly = false
-  ) {
-    if (name === BaseStorageHandler.rootName && this.rootId) {
+  protected async ensureTitle(name = BaseStorageHandler.rootName, _parent = '', readOnly = false) {
+    if (name === BaseStorageHandler.rootName) {
+      this.rootId = ROOT_ID;
+
       return this.rootId;
     }
 
@@ -115,82 +108,224 @@ export class GDriveStorageHandler extends ApiStorageHandler {
     }
 
     const sanitizedName = BaseStorageHandler.sanitizeForFilename(name);
-    const params = new URLSearchParams();
+    const { exists }: { exists: boolean } = await this.api('GET', 'folder', {
+      title: sanitizedName
+    });
 
-    params.append('corpora', 'user');
-    params.append('spaces', 'drive');
-    params.append('fields', 'files(id)');
-    params.append(
-      'q',
-      `trashed=false and '${parent}' in parents and mimeType = 'application/vnd.google-apps.folder' and name = "${sanitizedName}"`
-    );
+    if (!exists) {
+      if (readOnly) {
+        return '';
+      }
 
-    let titleId: string = (await this.request(`${this.baseFileApiUrl}?${params.toString()}`))
-      ?.files?.[0]?.id;
-
-    if (!titleId && !readOnly) {
-      const body = JSON.stringify({
-        mimeType: 'application/vnd.google-apps.folder',
-        name: sanitizedName,
-        parents: [parent]
-      });
-
-      const response = await this.request(this.baseFileApiUrl, {
-        method: 'POST',
-        body,
-        headers: { 'Content-Type': 'application/json' }
-      });
-
-      titleId = response.id;
+      await this.api('POST', 'folder', { title: sanitizedName });
     }
 
-    if (titleId) {
-      this.titleToId.set(name, titleId);
-    }
+    this.titleToId.set(name, sanitizedName);
 
-    if (titleId && name === BaseStorageHandler.rootName) {
-      this.rootId = titleId;
-    }
-
-    if (!titleId && name === BaseStorageHandler.rootName) {
-      throw new Error('Root folder not found');
-    }
-
-    return titleId;
+    return sanitizedName;
   }
 
-  protected async getExternalFiles(remoteTitleId: string) {
-    if (
-      (!this.cacheStorageData || !this.dataListFetched) &&
-      !this.titleToFiles.has(this.currentContext.title)
-    ) {
-      const externalFiles = await this.list(
-        `trashed=false and '${remoteTitleId}' in parents`,
-        'files(id,name,thumbnailLink,parents)'
-      );
+  // ttsu-host: the handler is a shared singleton, and opening another book switches currentContext
+  // while a request is still in flight. Upstream ApiStorageHandler reads currentContext.title after
+  // its network awaits, so a late answer for book A would be filed under book B: B's cached file
+  // list (then B reads A's progress_) and B's book card. The overrides below are upstream's code
+  // with the title read before the first await, and file lists are cached under the book that owns
+  // the folder (titleOwning), never under whatever book is current when the answer arrives.
+  async updateLastRead(book: BooksDbBookData) {
+    const { title } = this.currentContext;
+    const { titleId, files, file } = await this.getExternalFile('bookdata_');
 
-      if (externalFiles.length) {
-        const groupedExternalFiles = new Map<string, GDriveFile[]>();
+    if (!file) {
+      return;
+    }
 
-        groupedExternalFiles.set(this.currentContext.title, externalFiles);
-        this.setTitleData(groupedExternalFiles);
+    const filename = BaseStorageHandler.getBookFileName(book);
+    const { characters, lastBookModified, lastBookOpen } =
+      BaseStorageHandler.getBookMetadata(filename);
+
+    await this.upload(titleId, filename, files, file, undefined);
+
+    this.addBookCard(title, { characters, lastBookModified, lastBookOpen });
+  }
+
+  async saveBook(data: Omit<BooksDbBookData, 'id'> | File, skipTimestampFallback = true) {
+    const { title } = this.currentContext;
+    const { titleId, files, file } = await this.getExternalFile('bookdata_', '', 0.2, false);
+    const filename = BaseStorageHandler.getBookFileName(
+      data,
+      skipTimestampFallback ? '' : file?.name
+    );
+    const { characters, lastBookModified, lastBookOpen } =
+      BaseStorageHandler.getBookMetadata(filename);
+
+    if (file && this.saveBehavior === ReplicationSaveBehavior.NewOnly) {
+      const { lastBookModified: existingBookModified, lastBookOpen: existingBookOpen } =
+        BaseStorageHandler.getBookMetadata(file.name);
+
+      if (
+        existingBookModified &&
+        lastBookModified &&
+        existingBookModified >= lastBookModified &&
+        (existingBookOpen || 0) >= (lastBookOpen || 0)
+      ) {
+        return 0;
       }
     }
 
-    return this.titleToFiles.get(this.currentContext.title) || [];
+    if (data instanceof File) {
+      await this.upload(titleId, filename, files, file, data);
+    } else {
+      await this.upload(titleId, filename, files, file, await this.zipBookData(data, 0.2), '', 0.6);
+    }
+
+    this.addBookCard(title, { characters, lastBookModified, lastBookOpen });
+
+    return 0;
+  }
+
+  async saveProgress(data: File | BooksDbBookmarkData) {
+    const { title } = this.currentContext;
+    const filename = BaseStorageHandler.getProgressFileName(data);
+    const progressData = data instanceof File ? data : JSON.stringify(data);
+    const { titleId, files, file } = await this.getExternalFile('progress_', '', 0.2, false);
+    const { lastBookmarkModified, progress } = BaseStorageHandler.getProgressMetadata(filename);
+
+    await this.upload(titleId, filename, files, file, progressData);
+
+    this.addBookCard(title, { lastBookmarkModified, progress });
+  }
+
+  async saveStatistics(statistics: BooksDbStatistic[], lastStatisticModified: number) {
+    const { title } = this.currentContext;
+    const isMerge = this.statisticsMergeMode === MergeMode.MERGE;
+    const {
+      titleId,
+      files,
+      file,
+      data: existingData
+    } = await this.getExternalFile('statistics_', isMerge ? 'json' : '', 0.2, false);
+
+    let statisticsToStore: BooksDbStatistic[] = statistics;
+    let newStatisticModified = lastStatisticModified;
+
+    if (isMerge) {
+      statisticsToStore = mergeStatistics(
+        statistics,
+        existingData,
+        this.saveBehavior === ReplicationSaveBehavior.NewOnly
+      );
+    }
+
+    ({ statisticsToStore, newStatisticModified } = updateStatisticToStore(
+      statisticsToStore,
+      newStatisticModified
+    ));
+
+    const filename = BaseStorageHandler.getStatisticsFileName(
+      statisticsToStore,
+      newStatisticModified
+    );
+
+    await this.upload(titleId, filename, files, file, JSON.stringify(statisticsToStore));
+
+    this.addBookCard(title, {});
+  }
+
+  async saveCover(data: Blob | undefined) {
+    if (!data) {
+      BaseStorageHandler.reportProgress();
+      return;
+    }
+
+    const { title } = this.currentContext;
+    const { titleId, files, file } = await this.getExternalFile('cover_', '', 0.2, false);
+
+    if (!file?.id) {
+      const filename = await BaseStorageHandler.getCoverFileName(data);
+
+      await this.upload(titleId, filename, files, undefined, data);
+    }
+
+    if (this.titleToBookCard.has(title)) {
+      this.addBookCard(title, { imagePath: data });
+    }
+  }
+
+  protected async getExternalFiles(remoteTitleId: string) {
+    const title = this.titleOwning(remoteTitleId);
+
+    if ((!this.cacheStorageData || !this.dataListFetched) && !this.titleToFiles.has(title)) {
+      const { files }: { files: string[] } = await this.api('GET', 'folder', {
+        title: remoteTitleId
+      });
+
+      if (files.length) {
+        this.setTitleData(
+          title,
+          files.map((fileName) => ServerFile(remoteTitleId, fileName))
+        );
+      }
+    }
+
+    return this.titleToFiles.get(title) || [];
+  }
+
+  protected updateAfterUpload(
+    id: string,
+    name: string,
+    files: ExternalFile[],
+    remoteFile: ExternalFile | undefined,
+    extraData = {},
+    rootFilePrefix?: string
+  ) {
+    if (rootFilePrefix) {
+      super.updateAfterUpload(id, name, files, remoteFile, extraData, rootFilePrefix);
+      return;
+    }
+
+    const title = this.titleOwning(splitId(id)[0]);
+
+    if (remoteFile) {
+      const titleFiles = files.map((file) => {
+        const updatedFile = file;
+        if (file.name === remoteFile.name) {
+          updatedFile.name = name;
+        }
+
+        return updatedFile;
+      });
+
+      this.titleToFiles.set(title, titleFiles);
+    } else {
+      files.push({ id, name, ...extraData });
+
+      this.titleToFiles.set(title, files);
+    }
+  }
+
+  /** The current book's title if `remoteTitleId` is its folder, else the title mapped to it. */
+  private titleOwning(remoteTitleId: string) {
+    const { title } = this.currentContext;
+
+    if (this.titleToId.get(title) === remoteTitleId) {
+      return title;
+    }
+
+    for (const [candidate, id] of this.titleToId) {
+      if (id === remoteTitleId) {
+        return candidate;
+      }
+    }
+
+    return title;
   }
 
   protected async setRootFiles() {
     if ((!this.cacheStorageData || !this.rootFileListFetched) && !this.rootFiles.size) {
-      const rootFiles = await this.list(
-        `trashed=false and mimeType!='application/vnd.google-apps.folder' and '${this.rootId}' in parents`,
-        'files(id,name)'
-      );
+      const { files }: { files: string[] } = await this.api('GET', 'folder', { title: '' });
 
-      for (let index = 0, { length } = rootFiles; index < length; index += 1) {
-        const rootFile = rootFiles[index];
-
-        this.setRootFile(rootFile.name, rootFile);
+      for (let index = 0, { length } = files; index < length; index += 1) {
+        this.setRootFile(files[index], ServerFile(ROOT_ID, files[index]));
       }
 
       this.rootFileListFetched = true;
@@ -198,17 +333,15 @@ export class GDriveStorageHandler extends ApiStorageHandler {
   }
 
   protected retrieve(
-    file: GDriveFile,
+    file: ExternalFile,
     typeToRetrieve: XMLHttpRequestResponseType,
     progressBase = 1
   ) {
-    const params = new URLSearchParams();
-    params.append('fields', 'files(name)');
-    params.append('alt', 'media');
+    const [folderId, slot] = splitId(file.id);
 
     return this.request(
-      `${this.baseFileApiUrl}/${file.id}?${params.toString()}`,
-      { trackDownload: true },
+      apiUrl('file', { title: folderParam(folderId), slot }),
+      { trackDownload: true, skipAuth: true },
       typeToRetrieve,
       progressBase
     );
@@ -217,159 +350,102 @@ export class GDriveStorageHandler extends ApiStorageHandler {
   protected async upload(
     folderId: string,
     name: string,
-    files: GDriveFile[],
-    externalFile: GDriveFile | undefined,
+    files: ExternalFile[],
+    externalFile: ExternalFile | undefined,
     data: Blob | string | undefined,
     rootFilePrefix?: string,
     progressBase = 0.8
-  ): Promise<GDriveFile> {
-    const form = new FormData();
-    const params = new URLSearchParams();
+  ): Promise<ExternalFile> {
+    const params: Record<string, string> = { title: folderParam(folderId), name };
 
-    form.append(
-      'resource',
-      new Blob(
-        [
-          JSON.stringify(
-            externalFile
-              ? {
-                  name
-                }
-              : {
-                  name,
-                  parents: [folderId]
-                }
-          )
-        ],
-        { type: 'application/json' }
-      )
-    );
-
-    if (data) {
-      form.append('file', data);
+    if (data === undefined) {
+      params.rename = '1';
     }
 
-    params.append('uploadType', 'multipart');
-
-    const response = await this.request(
-      `${this.baseUploadApiUrl}${externalFile ? `/${externalFile.id}` : ''}?${params.toString()}`,
-      { method: externalFile ? 'PATCH' : 'POST', body: form, trackUpload: true },
+    const response: { name: string } = await this.request(
+      apiUrl('file', params),
+      {
+        method: 'PUT',
+        body: data === undefined ? null : data,
+        trackUpload: true,
+        skipAuth: true
+      },
       'json',
       progressBase
     );
+    const id = `${folderId}|${slotOf(response.name)}`;
 
-    this.updateAfterUpload(
-      response.id,
-      response.name,
-      files,
-      externalFile,
-      {
-        parents: [folderId]
-      },
-      rootFilePrefix
-    );
+    this.updateAfterUpload(id, response.name, files, externalFile, {}, rootFilePrefix);
 
-    return response;
+    return { id, name: response.name };
   }
 
-  protected executeDelete(id: string) {
-    return this.request(`${this.baseFileApiUrl}/${id}`, { method: 'DELETE' });
+  protected async executeDelete(id: string) {
+    await this.api('DELETE', 'folder', { title: id });
   }
 
-  private async list(
-    query: string,
-    fields: string,
-    files: GDriveFile[] = [],
-    pageToken = ''
-  ): Promise<GDriveFile[]> {
-    const params = new URLSearchParams();
-    params.append('corpora', 'user');
-    params.append('spaces', 'drive');
-    params.append('fields', fields);
-    params.append('q', query);
+  private api(method: string, path: string, params: Record<string, string> = {}) {
+    return this.request(apiUrl(path, params), { method, skipAuth: true }, 'json');
+  }
 
-    if (pageToken) {
-      params.append('pageToken', pageToken);
+  private setTitleData(title: string, files: ExternalFile[]) {
+    if (!files.length) {
+      return;
     }
 
-    const response = await this.request(`${this.baseFileApiUrl}?${params.toString()}`);
+    const bookCard: BookCardProps = {
+      id: BaseStorageHandler.getDummyId(),
+      title,
+      imagePath: '',
+      characters: 0,
+      lastBookModified: 0,
+      lastBookOpen: 0,
+      progress: 0,
+      lastBookmarkModified: 0,
+      isPlaceholder: false
+    };
 
-    if (response) {
-      files.push(...(response.files || []));
+    for (let index = 0, { length } = files; index < length; index += 1) {
+      const file = files[index];
 
-      if (response.nextPageToken) {
-        await this.list(query, fields, files, response.nextPageToken);
+      if (file.name.startsWith('bookdata_')) {
+        const { characters, lastBookModified, lastBookOpen } = BaseStorageHandler.getBookMetadata(
+          file.name
+        );
+
+        bookCard.characters = characters;
+        bookCard.lastBookModified = lastBookModified;
+        bookCard.lastBookOpen = lastBookOpen;
+      } else if (file.name.startsWith('progress_')) {
+        const { progress, lastBookmarkModified } = BaseStorageHandler.getProgressMetadata(
+          file.name
+        );
+
+        bookCard.progress = progress;
+        bookCard.lastBookmarkModified = lastBookmarkModified;
+      } else if (file.name.startsWith('cover_')) {
+        const [folderId] = splitId(file.id);
+
+        bookCard.imagePath = apiUrl('file', { title: folderId, slot: 'cover' });
       }
     }
 
-    return files;
+    this.titleToFiles.set(title, files);
+    this.titleToBookCard.set(title, bookCard);
   }
+}
 
-  private groupExternalFiles(remoteFiles: GDriveFile[], titleIdToName: Map<string, string>) {
-    const groupedExternalFiles = new Map<string, GDriveFile[]>();
+// eslint-disable-next-line @typescript-eslint/naming-convention
+function ServerFile(folderId: string, name: string): ExternalFile {
+  return { id: `${folderId}|${slotOf(name)}`, name };
+}
 
-    for (let index = 0, { length } = remoteFiles; index < length; index += 1) {
-      const remoteFile = remoteFiles[index];
-      const title = titleIdToName.get(remoteFile.parents[0]);
+function splitId(id: string): [string, string] {
+  const index = id.lastIndexOf('|');
 
-      if (title) {
-        const groupedFiles = groupedExternalFiles.get(title) || [];
+  return [id.slice(0, index), id.slice(index + 1)];
+}
 
-        groupedFiles.push(remoteFile);
-        groupedExternalFiles.set(title, groupedFiles);
-      }
-    }
-
-    return groupedExternalFiles;
-  }
-
-  private setTitleData(groupedExternalFiles: Map<string, GDriveFile[]>) {
-    const entries = [...groupedExternalFiles.entries()];
-
-    for (let index = 0, { length } = entries; index < length; index += 1) {
-      const [title, files] = entries[index];
-
-      if (!files.length) {
-        return;
-      }
-
-      const bookCard: BookCardProps = {
-        id: BaseStorageHandler.getDummyId(),
-        title,
-        imagePath: '',
-        characters: 0,
-        lastBookModified: 0,
-        lastBookOpen: 0,
-        progress: 0,
-        lastBookmarkModified: 0,
-        isPlaceholder: false
-      };
-
-      for (let index2 = 0, { length: length2 } = files; index2 < length2; index2 += 1) {
-        const file = files[index2];
-
-        if (file.name.startsWith('bookdata_')) {
-          const { characters, lastBookModified, lastBookOpen } = BaseStorageHandler.getBookMetadata(
-            file.name
-          );
-
-          bookCard.characters = characters;
-          bookCard.lastBookModified = lastBookModified;
-          bookCard.lastBookOpen = lastBookOpen;
-        } else if (file.name.startsWith('progress_')) {
-          const { progress, lastBookmarkModified } = BaseStorageHandler.getProgressMetadata(
-            file.name
-          );
-
-          bookCard.progress = progress;
-          bookCard.lastBookmarkModified = lastBookmarkModified;
-        } else if (file.name.startsWith('cover_') && file.thumbnailLink) {
-          bookCard.imagePath = file.thumbnailLink.replace(/=s\d+$/, '=s720');
-        }
-      }
-
-      this.titleToFiles.set(title, files);
-      this.titleToBookCard.set(title, bookCard);
-    }
-  }
+function apiUrl(path: string, params: Record<string, string>) {
+  return `${API}/${path}?${new URLSearchParams(params).toString()}`;
 }
