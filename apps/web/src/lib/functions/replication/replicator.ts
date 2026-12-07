@@ -28,7 +28,8 @@ export async function importData(
   targetHandler: BaseStorageHandler,
   files: File[],
   cancelSignal: AbortSignal,
-  fileCountData?: Record<string, number>
+  fileCountData?: Record<string, number>,
+  imported?: { id: number; title: string }[]
 ) {
   const dataIds: number[] = [];
   const tasks: Promise<void>[] = [];
@@ -95,7 +96,10 @@ export async function importData(
             cancelSignal
           );
 
-          dataIds.push(await targetHandler.saveBook(bookContent, false));
+          const savedId = await targetHandler.saveBook(bookContent, false);
+
+          dataIds.push(savedId);
+          imported?.push({ id: savedId, title: bookContent.title });
 
           checkCancelAndProgress(cancelSignal, false);
 

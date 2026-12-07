@@ -11,7 +11,7 @@
   import { mergeEntries } from '$lib/components/merged-header-icon/merged-entries';
   import MessageDialog from '$lib/components/message-dialog.svelte';
   import { preFilteredTitlesForStatistics$ } from '$lib/components/statistics/statistics-types';
-  import { pxScreen } from '$lib/css-classes';
+  import { buttonClasses, pxScreen } from '$lib/css-classes';
   import type { BooksDbBookmarkData } from '$lib/data/database/books-db/versions/books-db';
   import { dialogManager } from '$lib/data/dialog-manager';
   import { pagePath } from '$lib/data/env';
@@ -19,7 +19,7 @@
   import { SortDirection, type SortOption } from '$lib/data/sort-types';
   import { ApiStorageHandler } from '$lib/data/storage/handler/api-handler';
   import { getStorageHandler } from '$lib/data/storage/storage-handler-factory';
-  import { StorageKey } from '$lib/data/storage/storage-types';
+  import { StorageDataType, StorageKey } from '$lib/data/storage/storage-types';
   import { storageSource$ } from '$lib/data/storage/storage-view';
   import {
     booklistSortOptions$,
@@ -54,12 +54,27 @@
   import { reduceToEmptyString } from '$lib/functions/rxjs/reduce-to-empty-string';
   import pLimit from 'p-limit';
   import { combineLatest, map, Observable, share, Subject, switchMap, takeUntil } from 'rxjs';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import Fa from 'svelte-fa';
   import DictionaryTab from '$lib/dictionaries/dictionary-tab.svelte';
   import { downloadPack } from '$lib/dictionaries/download';
   import { savePack } from '$lib/dictionaries/storage';
   import { createTransfers } from '$lib/dictionaries/transfers';
+  import BookOptions from '$lib/library/book-options.svelte';
+  import {
+    addPendingUpload,
+    listPendingUploads,
+    loadListing,
+    removePendingUpload,
+    saveListing
+  } from '$lib/library/cache';
+  import CloudCard from '$lib/library/cloud-card.svelte';
+  import { downloadDropped, downloadUploaded, type LibraryDownloadDeps } from '$lib/library/download';
+  import { fetchListing, mergeLibrary, type FedoraListing, type LibraryBook } from '$lib/library/list';
+  import { saveUploadedBook } from '$lib/library/save';
+  import { DownloadError, fetchWithIdleTimeout, sha256Hex } from '$lib/dictionaries/download';
+  import { flushPendingUploads, uploadOrQueue, type UploadDeps } from '$lib/library/upload';
+  import type { ReplicationContext } from '$lib/functions/replication/replication-progress';
 
   let managerTab: 'books' | 'dictionaries' = 'books';
   let dictionariesSavedVersion = 0;
@@ -134,6 +149,127 @@
   }
 
   onDestroy(() => dialogManager.dialogs$.next([]));
+
+  const replicateToFedora = (ctx: ReplicationContext, signal?: AbortSignal) =>
+    replicateData(
+      getStorageHandler(window, StorageKey.BROWSER, ''),
+      getStorageHandler(window, StorageKey.GDRIVE, '', false, false),
+      false,
+      [ctx],
+      [StorageDataType.DATA],
+      signal
+    );
+  const fedoraUploadDeps: UploadDeps = {
+    findLocalBook: (title) => database.getDataByTitle(title),
+    replicateToFedora: (ctx) => replicateToFedora(ctx),
+    addPending: addPendingUpload,
+    removePending: removePendingUpload,
+    listPending: listPendingUploads
+  };
+  // Fedora library: one owner for the listing. Fetched on mount, when the tab becomes visible,
+  // when the device reports online and on Retry; the last good copy is cached for offline.
+  // The grid, the counts and Remove all read it.
+  const fedoraListDeps = {
+    fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
+    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clearTimeout: (id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>),
+    now: () => Date.now()
+  };
+  let fedoraListing: FedoraListing | null = null;
+  /** Whether the latest listing request succeeded; null before the first one settles. */
+  let fedoraReachable: boolean | null = null;
+  /** A listing request or the cached listing has settled, so an empty grid is really empty. */
+  let fedoraListSettled = false;
+  let fedoraRefresh: Promise<FedoraListing | null> | null = null;
+
+  /** Fetches the listing now (sharing a request already in flight); null if unreachable. */
+  function refreshFedora(): Promise<FedoraListing | null> {
+    fedoraRefresh ??= fetchListing(fedoraListDeps)
+      .then((listing) => {
+        fedoraListing = listing;
+        fedoraReachable = true;
+        saveListing(listing).catch(() => undefined);
+        return listing;
+      })
+      .catch(() => {
+        fedoraReachable = false;
+        return null;
+      })
+      .finally(() => {
+        fedoraListSettled = true;
+        fedoraRefresh = null;
+      });
+    return fedoraRefresh;
+  }
+
+  /** Distinct titles on Fedora (from the cached copy while offline). */
+  $: fedoraBookCount = fedoraListing ? mergeLibrary([], fedoraListing).length : null;
+
+  /** Real books in this browser (not ttsu's external placeholders), whichever source is shown. */
+  let browserBookCount = 0;
+  let browserCountRun = 0;
+  $: if ($bookCards$) countBrowserBooks($storageSource$ === StorageKey.BROWSER ? $bookCards$ : null);
+
+  async function countBrowserBooks(browserCards: BookCardProps[] | null) {
+    const run = ++browserCountRun;
+    let count = 0;
+    if (browserCards) {
+      count = browserCards.filter((card) => !card.isPlaceholder).length;
+    } else {
+      // Another source is shown, so walk this browser's books (only while it stays selected).
+      try {
+        const db = await database.db;
+        let cursor = await db.transaction('data').store.openCursor();
+        for (; cursor; cursor = await cursor.continue()) if (cursor.value.elementHtml) count += 1;
+      } catch {
+        return;
+      }
+    }
+    if (run === browserCountRun) browserBookCount = count;
+  }
+
+  let pendingUploadTitles: ReadonlySet<string> = new Set();
+
+  function refreshPendingUploads() {
+    listPendingUploads()
+      .then((titles) => (pendingUploadTitles = new Set(titles)))
+      .catch(() => undefined);
+  }
+
+  async function flushFedoraUploads() {
+    if (replicationToProgress) return;
+    const uploaded = await flushPendingUploads(fedoraUploadDeps).catch(() => 0);
+    refreshPendingUploads();
+    if (uploaded) refreshFedora();
+  }
+
+  function reconnectFedora() {
+    refreshFedora();
+    flushFedoraUploads();
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === 'visible') reconnectFedora();
+  }
+
+  onMount(() => {
+    loadListing()
+      .then((cached) => {
+        if (cached && !fedoraListing) {
+          fedoraListing = cached;
+          fedoraListSettled = true;
+        }
+      })
+      .catch(() => undefined);
+    refreshPendingUploads();
+    reconnectFedora();
+    window.addEventListener('online', reconnectFedora);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('online', reconnectFedora);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  });
 
   function bookmarkToProgress(b: BooksDbBookmarkData | undefined) {
     return b?.progress
@@ -315,8 +451,9 @@
     await goto(`${pagePath}/b?id=${id}`);
   }
 
-  async function onFilesChange(fileList: FileList | File[]) {
-    if (!operationAllowed()) {
+  async function onFilesChange(fileList: FileList | File[], uploadToFedora = false) {
+    // Upload imports into this browser and queues on failure, so it needs no connectivity gate.
+    if (uploadToFedora ? replicationToProgress : !operationAllowed()) {
       return;
     }
 
@@ -335,13 +472,15 @@
       return;
     }
 
+    const imported: { id: number; title: string }[] = [];
+    const importTarget = uploadToFedora ? StorageKey.BROWSER : $storageSource$;
     const error = await importData(
       document,
       getStorageHandler(
         window,
-        $storageSource$,
+        importTarget,
         '',
-        $storageSource$ === StorageKey.BROWSER,
+        importTarget === StorageKey.BROWSER,
         $cacheStorageData$,
         $replicationSaveBehavior$,
         $statisticsMergeMode$,
@@ -349,8 +488,24 @@
       ),
       files,
       cancelSignal,
-      $fileCountData$
+      uploadToFedora ? undefined : $fileCountData$,
+      imported
     ).catch((catchedError) => catchedError.message);
+
+    if (uploadToFedora && imported.length) {
+      // Cancel aborts the in-flight upload and queues the rest (retried by the next flush).
+      const signal = cancelSignal;
+      const deps: UploadDeps = {
+        ...fedoraUploadDeps,
+        replicateToFedora: (ctx) => replicateToFedora(ctx, signal)
+      };
+      for (const book of imported) {
+        if (signal.aborted) await addPendingUpload(book.title);
+        else await uploadOrQueue(book.title, deps);
+      }
+      refreshPendingUploads();
+      refreshFedora();
+    }
 
     resetProgress();
 
@@ -763,6 +918,23 @@
   on:drop={(ev) => ev.preventDefault()}
   on:drop={(ev) => managerTab === 'books' && getDropEventFiles(ev).then(onFilesChange)}
 >
+  {#if managerTab === 'books'}
+    <div class="relative z-[1] flex items-center justify-between gap-3 py-2" data-testid="books-subrow">
+      <span class="min-w-0 truncate text-sm opacity-70">
+        {fedoraBookCount === null ? '' : `${pluralize(fedoraBookCount, 'book')} on Fedora · `}{browserBookCount} on this device
+      </span>
+      <label class="{buttonClasses} shrink-0 border border-current">
+        Upload
+        <input
+          type="file"
+          accept="application/epub+zip,.epub,.htmlz,plain/text,.txt"
+          multiple
+          hidden
+          use:inputFile={(files) => onFilesChange(files, true)}
+        />
+      </label>
+    </div>
+  {/if}
   {#if managerTab === 'dictionaries'}
     <DictionaryTab transfers={dictionaryTransfers} savedVersion={dictionariesSavedVersion} />
   {:else if !$bookCards$ || $booksAreLoading$}
