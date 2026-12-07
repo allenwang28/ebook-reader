@@ -183,8 +183,17 @@ add('さそう', 'い', adjI, adjI, 'looks like');
 add('すぎる', 'い', v1, adjI, 'too much');
 add('過ぎる', 'い', v1, adjI, 'too much');
 // よい/いい share a stem: よ-forms may belong to either headword
-for (const f of ['よかった', 'よくない', 'よくて', 'よく', 'よければ', 'よさ', 'よさそう']) {
-  add(f, 'いい', f === 'よかった' ? TA : adjI, adjI, 'いい');
+const YOI_FORMS: ReadonlyArray<readonly [string, string]> = [
+  ['よかった', 'past'],
+  ['よくない', 'negative'],
+  ['よくて', 'te-form'],
+  ['よく', 'adverbial'],
+  ['よければ', 'conditional'],
+  ['よさ', 'noun'],
+  ['よさそう', 'looks like']
+];
+for (const [f, reason] of YOI_FORMS) {
+  add(f, 'いい', f === 'よかった' ? TA : adjI, adjI, reason);
 }
 
 // ---- noun + する

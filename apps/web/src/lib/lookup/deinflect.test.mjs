@@ -90,6 +90,25 @@ test('adjectives', () => {
   has('よくない', 'いい', 'adjI');
 });
 
+test('よ-forms of いい carry their grammatical reason', () => {
+  const cases = {
+    よかった: ['past'],
+    よくない: ['negative'],
+    よくて: ['te-form'],
+    よく: ['adverbial'],
+    よければ: ['conditional'],
+    よさ: ['noun'],
+    よさそう: ['looks like'],
+    かっこよかった: ['past']
+  };
+  for (const [form, reasons] of Object.entries(cases)) {
+    const target = form.replace(/^(かっこ)?よ.*$/, '$1いい');
+    const c = deinflect(form).find((x) => x.text === target && x.type === RULE.adjI);
+    assert.ok(c, `${form} -> ${target}`);
+    assert.deepEqual(c.reasons, reasons, form);
+  }
+});
+
 test('irregulars', () => {
   has('しました', 'する', 'vs');
   has('しない', 'する', 'vs');

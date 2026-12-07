@@ -187,8 +187,6 @@ function counting(packs) {
   return calls;
 }
 
-const reads = (packs) => packs.reduce((n, p) => n + p.stats.shardReads, 0);
-
 test('a key containing a middle dot still matches as the longest match', async () => {
   const entries = { ...MAIN, 'アー・ベー': { e: [rec('アー・ベー', 'あーべー', '', 30)] }, アー: { e: [rec('アー', 'あー', '', 31)] } };
   const packs = await setup(entries, null);

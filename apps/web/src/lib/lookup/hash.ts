@@ -1,5 +1,5 @@
-// FNV-1a hashing, sharding and Bloom filter. Must agree bit-for-bit with
-// scripts/lookup_hash.py in the kakehashi repo (see hash-vectors.json).
+// FNV-1a hashing, sharding and Bloom filter. Must agree bit-for-bit with the lookup pack builder
+// (see hash-vectors.json).
 
 const encoder = new TextEncoder();
 
