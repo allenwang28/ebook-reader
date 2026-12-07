@@ -42,6 +42,8 @@ export interface Entry {
 }
 
 const PACK_ORDER = ['jitendex-en', 'reikai-ja', 'jmdict-en', 'jmnedict-en'];
+/** Display order of a headword's blocks: the Japanese dictionary reads first, then the English ones. */
+const BLOCK_ORDER = ['reikai-ja', ...PACK_ORDER.filter((id) => id !== 'reikai-ja')];
 const KANA_ONLY = /^[ぁ-ゟ゠-ヿ]+$/;
 const HAN = /\p{Script=Han}/u;
 
@@ -51,6 +53,12 @@ const packRank = (id: string): number => {
 };
 const comparePacks = (a: string, b: string): number =>
 	packRank(a) - packRank(b) || (a < b ? -1 : a > b ? 1 : 0);
+const blockRank = (id: string): number => {
+	const i = BLOCK_ORDER.indexOf(id);
+	return i < 0 ? BLOCK_ORDER.length : i;
+};
+const compareBlocks = (a: string, b: string): number =>
+	blockRank(a) - blockRank(b) || (a < b ? -1 : a > b ? 1 : 0);
 
 /** The record's reading, or its expression when it has no reading and is all kana. */
 export function canonicalReading(r: TermRecord): string {
@@ -222,7 +230,10 @@ async function buildHeadwords(
 				byPack.get(u.packId)!.push(u.record);
 			}
 			if (byPack.has('jitendex-en')) byPack.delete('jmdict-en');
-			const blocks: Block[] = [...byPack.keys()].sort(comparePacks).map((packId) => {
+			// Headword ranking still follows the pack rank; only the displayed blocks put Japanese first.
+			const topPack = [...byPack.keys()].sort(comparePacks)[0] ?? '';
+			const topScore = Math.max(0, ...(byPack.get(topPack) ?? []).map((r) => r[4]));
+			const blocks: Block[] = [...byPack.keys()].sort(compareBlocks).map((packId) => {
 				const pack = findPack(packs, packId);
 				const records = byPack.get(packId)!.map((r, i) => [r, i] as const);
 				records.sort((a, b) => b[0][4] - a[0][4] || a[1] - b[1]);
@@ -250,8 +261,7 @@ async function buildHeadwords(
 				isName,
 				collapsed: false
 			};
-			const top = blocks[0];
-			return { headword, topPack: top?.packId ?? '', topScore: top ? Math.max(...top.records.map((r) => r[4])) : 0 };
+			return { headword, topPack, topScore };
 		})
 	);
 }

@@ -101,7 +101,7 @@ test('いい rule: identical 良い/好い/善い join (いい, いい); the nou
   const keys = entry.headwords.map((h) => `${h.expression}/${h.reading}`).sort();
   assert.deepEqual(keys, ['いい/いい', '飯/いい']);
   const ii = entry.headwords.find((h) => h.expression === 'いい');
-  assert.deepEqual(ii.blocks.map((b) => [b.packId, b.records.length]), [['jitendex-en', 1], ['reikai-ja', 1]]);
+  assert.deepEqual(ii.blocks.map((b) => [b.packId, b.records.length]), [['reikai-ja', 1], ['jitendex-en', 1]]);
 });
 
 test('いい rule does not apply when another pack has one of the expressions at that reading', async () => {
@@ -177,10 +177,10 @@ test('blocks: order, JMdict suppression/showing, revision and tags', async () =>
   const hits = ['zz-other', 'jmdict-en', 'jitendex-en', 'reikai-ja', 'aa-other'].map((id) => hit(id, rec('猫', 'ねこ', [id])));
   const entry = await buildEntry('猫', hits, [], packs);
   const blocks = entry.headwords[0].blocks;
-  assert.deepEqual(blocks.map((b) => b.packId), ['jitendex-en', 'reikai-ja', 'aa-other', 'zz-other']);
-  assert.equal(blocks[0].revision, 'r1');
-  assert.equal(blocks[0].title, 'T-jitendex-en');
-  assert.deepEqual(blocks[0].tags, { v1: ['partOfSpeech', 'ichidan'] });
+  assert.deepEqual(blocks.map((b) => b.packId), ['reikai-ja', 'jitendex-en', 'aa-other', 'zz-other']);
+  assert.equal(blocks[1].revision, 'r1');
+  assert.equal(blocks[1].title, 'T-jitendex-en');
+  assert.deepEqual(blocks[1].tags, { v1: ['partOfSpeech', 'ichidan'] });
 
   const shown = await buildEntry('猫', hits.filter((h) => h.packId !== 'jitendex-en'), [], packs);
   assert.deepEqual(shown.headwords[0].blocks.map((b) => b.packId), ['reikai-ja', 'jmdict-en', 'aa-other', 'zz-other']);
