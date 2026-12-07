@@ -79,6 +79,7 @@
     horizontalCustomReadingPosition$,
     customReadingPointEnabled$,
     statisticsEnabled$,
+    tapToLookup$,
     openTrackerOnCompletion$,
     addCharactersOnCompletion$,
     statisticsMergeMode$,
@@ -119,6 +120,10 @@
     type SectionWithProgress
   } from '$lib/components/book-reader/book-toc/book-toc';
   import BookToc from '$lib/components/book-reader/book-toc/book-toc.svelte';
+  import LookupSheet from '$lib/lookup/lookup-sheet.svelte';
+  import { openPacks } from '$lib/lookup/pack.ts';
+  import { flushLookups, startLookupFlushTriggers } from '$lib/lookup/record.ts';
+  import { attachTapLookup, type TapResult } from '$lib/lookup/tap-controller.ts';
   import ConfirmDialog from '$lib/components/confirm-dialog.svelte';
   import NumberDialog from '$lib/components/number-dialog.svelte';
   import { mergeEntries } from '$lib/components/merged-header-icon/merged-entries';
@@ -223,6 +228,12 @@
   let confettiMaxRuns = 0;
   let showReaderImageGallery = false;
   let dismissDialogs = true;
+  let lookupResult: TapResult | null = null;
+  let lookupSeq = 0;
+  let sheetPausedTracker = false;
+  let sheetScrollStart: { x: number; y: number } | undefined;
+  let detachTapLookup: (() => void) | undefined;
+  let stopLookupFlushTriggers: (() => void) | undefined;
   let syncedResolver: () => void;
 
   const syncedPromise = new Promise<void>((resolver) => {
@@ -581,6 +592,114 @@
   }
 
   onMount(() => document.addEventListener('ttu-action', handleAction, false));
+
+  const lookupDialogs$ = dialogManager.dialogs$;
+
+  $: lookupOverlayOpen =
+    showHeader ||
+    $tocIsOpen$ ||
+    $isTrackerMenuOpen$ ||
+    $lookupDialogs$.length > 0 ||
+    isSelectingCustomReadingPoint ||
+    showCustomReadingPoint ||
+    showReaderImageGallery;
+
+  $: if (lookupResult && (lookupOverlayOpen || !$tapToLookup$)) {
+    closeLookupSheet();
+  }
+
+  onMount(() => {
+    void openPacks().catch(() => undefined);
+    void flushLookups();
+    stopLookupFlushTriggers = startLookupFlushTriggers();
+    window.addEventListener('click', onLookupOutsideClick);
+    window.addEventListener('scroll', onLookupScroll, { passive: true });
+  });
+
+  onDestroy(() => {
+    detachTapLookup?.();
+    stopLookupFlushTriggers?.();
+    if (browser) {
+      window.removeEventListener('click', onLookupOutsideClick);
+      window.removeEventListener('scroll', onLookupScroll);
+    }
+    lookupSeq += 1;
+    sheetPausedTracker = false;
+  });
+
+  function onReaderContentChange(contentEl: HTMLElement) {
+    detachTapLookup?.();
+    detachTapLookup = attachTapLookup(contentEl, {
+      enabled: () => $tapToLookup$,
+      overlayOpen: () =>
+        showHeader ||
+        $tocIsOpen$ ||
+        $isTrackerMenuOpen$ ||
+        dialogManager.dialogs$.getValue().length > 0 ||
+        isSelectingCustomReadingPoint ||
+        showCustomReadingPoint ||
+        showReaderImageGallery,
+      bookTitle: () => $rawBookData$?.title ?? '',
+      onResult: onLookupResult,
+      onBlank: closeLookupSheet
+    });
+  }
+
+  function onLookupResult(r: TapResult) {
+    const seq = ++lookupSeq;
+    if (r.kind !== 'none') {
+      showLookupSheet(r);
+      return;
+    }
+    // `none` covers both "no term dictionary" and "no entry for this word": only the first shows
+    // a message; a word with no entry just closes the sheet.
+    openPacks()
+      .then(({ packs }) => packs.some((p) => p.meta.kind === 'terms'))
+      .catch(() => false)
+      .then((hasTerms) => {
+        if (seq !== lookupSeq) return;
+        if (hasTerms) closeLookupSheet();
+        else showLookupSheet(r);
+      });
+  }
+
+  function showLookupSheet(r: TapResult) {
+    if (!lookupResult) {
+      sheetScrollStart = { x: window.scrollX, y: window.scrollY };
+      if ($statisticsEnabled$ && !$isTrackerPaused$) {
+        sheetPausedTracker = true;
+        isTrackerPaused$.next(true);
+      }
+    }
+    lookupResult = r;
+  }
+
+  function closeLookupSheet() {
+    lookupSeq += 1;
+    if (!lookupResult) return;
+    lookupResult = null;
+    sheetScrollStart = undefined;
+    if (sheetPausedTracker) {
+      sheetPausedTracker = false;
+      if (!$tocIsOpen$ && !$isTrackerMenuOpen$ && !showReaderImageGallery) {
+        isTrackerPaused$.next(false);
+      }
+    }
+  }
+
+  function onLookupOutsideClick(e: MouseEvent) {
+    if (!lookupResult) return;
+    const target = e.target as Element | null;
+    if (target?.closest?.('.lookup-sheet, .book-content')) return;
+    closeLookupSheet();
+  }
+
+  function onLookupScroll() {
+    if (!lookupResult || !sheetScrollStart || isPaginated) return;
+    const moved =
+      Math.abs(window.scrollX - sheetScrollStart.x) + Math.abs(window.scrollY - sheetScrollStart.y);
+    if (moved > 40) closeLookupSheet();
+  }
 
   function handleAction({ detail }: any) {
     if (!detail.type) {
@@ -1824,6 +1943,8 @@
     bind:showCustomReadingPoint
     on:bookmark={bookmarkPage}
     on:trackerPause={() => pauseTracker(true)}
+    on:contentChange={(ev) => onReaderContentChange(ev.detail)}
+    on:pageChange={closeLookupSheet}
   />
   {$initBookmarkData$ ?? ''}
   {$setBackgroundColor$ ?? ''}
@@ -1855,6 +1976,16 @@
       {wasTrackerPaused}
     />
   </div>
+{/if}
+
+{#if $themeOption$}
+  <LookupSheet
+    result={lookupResult}
+    fontColor={$themeOption$.fontColor}
+    backgroundColor={$themeOption$.backgroundColor}
+    selectionBackgroundColor={$themeOption$.selectionBackgroundColor}
+    on:close={closeLookupSheet}
+  />
 {/if}
 
 {#if showReaderImageGallery}

@@ -128,6 +128,8 @@
 
   export let enableTapEdgeToFlip: boolean;
 
+  export let tapToLookup: boolean;
+
   export let pageColumns: number;
 
   export let storageQuota: string;
@@ -888,6 +890,12 @@
         />
       </SettingsItemGroup>
     {/if}
+    <SettingsItemGroup
+      title="Tap to look up words"
+      tooltip="Tap a word in the book to see its dictionary entry"
+    >
+      <ButtonToggleGroup options={optionsForToggle} bind:selectedOptionId={tapToLookup} />
+    </SettingsItemGroup>
     {#if viewMode === ViewMode.Continuous}
       <SettingsItemGroup
         title="Custom Reading Point"

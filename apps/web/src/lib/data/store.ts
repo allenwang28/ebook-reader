@@ -181,6 +181,8 @@ export const enableTapEdgeToFlip$ = writableBooleanLocalStorageSubject()(
   false
 );
 
+export const tapToLookup$ = writableBooleanLocalStorageSubject()('tapToLookup', true);
+
 export const confirmClose$ = writableBooleanLocalStorageSubject()('confirmClose', false);
 
 export const manualBookmark$ = writableBooleanLocalStorageSubject()('manualBookmark', false);

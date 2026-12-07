@@ -30,7 +30,7 @@
   import type { AutoScroller, BookmarkManager, PageManager } from './types';
   import BookReaderPaginated from './book-reader-paginated/book-reader-paginated.svelte';
   import { enableReaderWakeLock$, enableTapEdgeToFlip$ } from '$lib/data/store';
-  import { onDestroy } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
 
   export let htmlContent: string;
 
@@ -123,6 +123,8 @@
   export let customReadingPointRange: Range | undefined;
 
   export let showCustomReadingPoint: boolean;
+
+  const dispatch = createEventDispatcher<{ contentChange: HTMLElement; pageChange: void }>();
 
   let showBlurMessage = false;
 
@@ -229,6 +231,11 @@
     return heightValue;
   }
 
+  function onContentChange(ev: CustomEvent<HTMLElement>) {
+    contentEl$.next(ev.detail);
+    dispatch('contentChange', ev.detail);
+  }
+
   function parsePx(px: string) {
     return Number(px.replace(/px$/, ''));
   }
@@ -324,7 +331,7 @@
       bind:customReadingPointTop
       bind:customReadingPointLeft
       bind:customReadingPointScrollOffset
-      on:contentChange={(ev) => contentEl$.next(ev.detail)}
+      on:contentChange={onContentChange}
       on:bookmark
       on:trackerPause
     />
@@ -368,9 +375,10 @@
       bind:pageManager
       bind:customReadingPointRange
       bind:showCustomReadingPoint
-      on:contentChange={(ev) => contentEl$.next(ev.detail)}
+      on:contentChange={onContentChange}
       on:bookmark
       on:trackerPause
+      on:pageChange
     />
   {/if}
 </div>

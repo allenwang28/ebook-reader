@@ -17,6 +17,12 @@ declare global {
     msMaxTouchPoints: number;
     standalone: boolean | undefined;
   }
+  // svelte-gestures' `use:swipe` dispatches a `swipe` event.
+  namespace svelteHTML {
+    interface HTMLAttributes<T> {
+      'on:swipe'?: (event: CustomEvent<{ direction: 'left' | 'top' | 'bottom' | 'right' }>) => void;
+    }
+  }
 }
 
 export {};

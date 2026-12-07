@@ -55,6 +55,7 @@
   import pLimit from 'p-limit';
   import { combineLatest, map, Observable, share, Subject, switchMap, takeUntil } from 'rxjs';
   import { onDestroy, onMount, tick } from 'svelte';
+  import { flushLookups, startLookupFlushTriggers } from '$lib/lookup/record.ts';
   import Fa from 'svelte-fa';
   import DictionaryTab from '$lib/dictionaries/dictionary-tab.svelte';
   import { downloadPack } from '$lib/dictionaries/download';
@@ -300,6 +301,11 @@
     clearTimeout(libraryToastTimer);
     libraryToastTimer = setTimeout(() => (libraryToast = ''), 4000);
   }
+
+  onMount(() => {
+    void flushLookups();
+    return startLookupFlushTriggers();
+  });
 
   onDestroy(() => clearTimeout(libraryToastTimer));
 

@@ -122,6 +122,7 @@
   const dispatch = createEventDispatcher<{
     bookmark: void;
     contentChange: HTMLElement;
+    pageChange: void;
     trackerPause: void;
   }>();
 
@@ -400,6 +401,8 @@
     });
 
   pageChange$.pipe(takeUntil(destroy$)).subscribe((isUser) => {
+    dispatch('pageChange');
+
     if (!calculator) return;
 
     if (!isResizing) {

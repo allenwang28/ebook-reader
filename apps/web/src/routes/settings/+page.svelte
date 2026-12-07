@@ -54,6 +54,7 @@
     statisticsEnabled$,
     statisticsMergeMode$,
     swipeThreshold$,
+    tapToLookup$,
     textIndentation$,
     textMarginMode$,
     textMarginValue$,
@@ -185,6 +186,7 @@
       bind:customReadingPointEnabled={$customReadingPointEnabled$}
       bind:selectionToBookmarkEnabled={$selectionToBookmarkEnabled$}
       bind:enableTapEdgeToFlip={$enableTapEdgeToFlip$}
+      bind:tapToLookup={$tapToLookup$}
       bind:pageColumns={$pageColumns$}
       bind:persistentStorage={$persistentStorage$}
       bind:hideExternalReadHint={$hideExternalReadHint$}
