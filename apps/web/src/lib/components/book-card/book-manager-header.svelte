@@ -58,6 +58,8 @@
   export let replicationProgress: number;
   export let replicationToProgress: number;
   export let replicationProgressRemaining: string;
+  /** ttsu-host: false while the Dictionaries tab is shown; hides book-only actions. */
+  export let booksTab = true;
 
   const dispatch = createEventDispatcher<{
     selectAllClick: void;
@@ -242,6 +244,7 @@
         <div
           title={selectMode ? 'Disable Book Selection' : 'Enable Book Selection'}
           class="transform-gpu {nTranslateXHeaderMat}"
+          class:invisible={!booksTab}
           in:scale={inAnimationParams}
           out:scale={outAnimationParams}
         >
@@ -253,7 +256,7 @@
             class:opacity-100={selectMode}
             class:opacity-60={!selectMode}
             class={baseIconClasses}
-            on:click={() => (selectMode = hasBooks && !selectMode)}
+            on:click={() => (selectMode = booksTab && hasBooks && !selectMode)}
             on:keyup={dummyFn}
           >
             <path
@@ -332,6 +335,7 @@
 
       <div class="flex transform-gpu {translateXHeaderFa}">
         {#if !selectMode}
+          <div class:contents={booksTab} class:hidden={!booksTab}>
           <div
             class="relative transform-gpu"
             in:scale={inAnimationParams}
@@ -465,6 +469,7 @@
                 {/each}
               </div>
             </Popover>
+          </div>
           </div>
           <div
             class="relative transform-gpu"

@@ -56,6 +56,23 @@
   import { combineLatest, map, Observable, share, Subject, switchMap, takeUntil } from 'rxjs';
   import { onDestroy, tick } from 'svelte';
   import Fa from 'svelte-fa';
+  import DictionaryTab from '$lib/dictionaries/dictionary-tab.svelte';
+  import { downloadPack } from '$lib/dictionaries/download';
+  import { savePack } from '$lib/dictionaries/storage';
+  import { createTransfers } from '$lib/dictionaries/transfers';
+
+  let managerTab: 'books' | 'dictionaries' = 'books';
+  let dictionariesSavedVersion = 0;
+  const dictionaryTransfers = createTransfers({
+    downloadPack: (pack, onProgress) => downloadPack(pack, onProgress),
+    savePack,
+    requestPersist: () => {
+      navigator.storage?.persist?.().catch(() => undefined);
+    },
+    onSaved: () => (dictionariesSavedVersion += 1)
+  });
+
+  $: if (managerTab !== 'books') selectMode = false;
 
   const booksAreLoading$ = database.listLoading$.pipe(map((isLoading) => isLoading));
 
@@ -681,6 +698,7 @@
 <div class="elevation-4 fixed inset-x-0 top-0 z-10">
   <BookManagerHeader
     hasBookOpened={!!$currentBookId$}
+    booksTab={managerTab === 'books'}
     selectedCount={selectedBookIds.size}
     hasBooks={!!$bookCards$?.length}
     {cancelTooltip}
@@ -711,19 +729,43 @@
     on:replicateData={onReplicateData}
     on:importBackup={(ev) => onImportBackup(ev.detail)}
   />
+  <div class="flex h-10 bg-gray-700 text-white xl:h-9" role="tablist">
+    <div class="flex w-full {pxScreen}">
+      <button
+        role="tab"
+        aria-selected={managerTab === 'books'}
+        class="flex-1 border-b-2 text-sm font-medium transition-opacity"
+        class:border-white={managerTab === 'books'}
+        class:border-transparent={managerTab !== 'books'}
+        class:opacity-60={managerTab !== 'books'}
+        on:click={() => (managerTab = 'books')}>Books</button
+      >
+      <button
+        role="tab"
+        aria-selected={managerTab === 'dictionaries'}
+        class="flex-1 border-b-2 text-sm font-medium transition-opacity"
+        class:border-white={managerTab === 'dictionaries'}
+        class:border-transparent={managerTab !== 'dictionaries'}
+        class:opacity-60={managerTab !== 'dictionaries'}
+        on:click={() => (managerTab = 'dictionaries')}>Dictionaries</button
+      >
+    </div>
+  </div>
 </div>
 
 <div
   tabindex="0"
   role="button"
-  class="{pxScreen} h-full pt-16 xl:pt-14"
+  class="{pxScreen} h-full pt-[6.5rem] xl:pt-[5.75rem]"
   on:dragenter={(ev) => ev.preventDefault()}
   on:dragover={(ev) => ev.preventDefault()}
   on:dragend={(ev) => ev.preventDefault()}
   on:drop={(ev) => ev.preventDefault()}
-  on:drop={(ev) => getDropEventFiles(ev).then(onFilesChange)}
+  on:drop={(ev) => managerTab === 'books' && getDropEventFiles(ev).then(onFilesChange)}
 >
-  {#if !$bookCards$ || $booksAreLoading$}
+  {#if managerTab === 'dictionaries'}
+    <DictionaryTab transfers={dictionaryTransfers} savedVersion={dictionariesSavedVersion} />
+  {:else if !$bookCards$ || $booksAreLoading$}
     Loading...
   {:else if $bookCards$.length}
     <BookCardList
