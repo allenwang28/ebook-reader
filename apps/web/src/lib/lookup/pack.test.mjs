@@ -3,10 +3,12 @@ import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { DB_NAME } from '../dictionaries/storage.ts';
-import { ShardCache, createPackReader, openPacks } from './pack.ts';
+import { ShardCache, __resetPacksForTests, createPackReader, openPacks } from './pack.ts';
+import { shardName, shardOf } from './hash.ts';
 import { makeLookupZip, savePackFromZip, sha256Of } from './test-packs.mjs';
 
 beforeEach(async () => {
+  __resetPacksForTests();
   await new Promise((resolve, reject) => {
     const r = indexedDB.deleteDatabase(DB_NAME);
     r.onsuccess = resolve;
@@ -110,8 +112,10 @@ test('Blob read failure reopens once then succeeds', async () => {
   state.fail = true;
   assert.deepEqual(await pack.get('猫'), ENTRIES['猫']);
   assert.equal(reopens, 1);
+  assert.equal(pack.stats.shardReads, 1);
   assert.deepEqual(await pack.get('犬'), ENTRIES['犬']);
-  assert.equal(reopens, 1);
+  assert.equal(reopens, 1); // later reads use the new zip without reopening again
+  assert.equal(pack.stats.shardReads, 2);
 });
 
 test('second failure returns undefined without throwing', async () => {
@@ -134,19 +138,48 @@ test('old raw pack counted as outdated and skipped', async () => {
 
 test('openPacks re-lists after dictionariesSavedVersion bump', async () => {
   const first = await savePackFromZip({ id: 'jitendex-en', entries: ENTRIES, revision: '1' });
-  let { packs } = await openPacks();
-  assert.equal(packs[0].sha256, first.sha256);
-  assert.equal((await openPacks()).packs[0], packs[0]); // cached while unchanged
+  let { packs, outdated } = await openPacks();
+  const old = packs[0];
+  assert.equal(old.sha256, first.sha256);
+  assert.deepEqual(await old.get('猫'), ENTRIES['猫']);
+  assert.equal((await openPacks()).packs[0], old); // cached while unchanged
   const second = await savePackFromZip({
     id: 'jitendex-en',
     entries: { 猫: { r: ['z'] } },
     revision: '2'
   });
-  ({ packs } = await openPacks());
+  ({ packs, outdated } = await openPacks());
+  assert.equal(outdated, 0);
   assert.equal(packs.length, 1);
   assert.equal(packs[0].sha256, second.sha256);
   assert.notEqual(second.sha256, first.sha256);
-  assert.deepEqual(await packs[0].get('猫'), { r: ['z'] });
+  assert.deepEqual(await packs[0].get('猫'), { r: ['z'] }); // new value, not the stale cached shard
+  assert.equal(packs[0].stats.shardReads, 1);
+  assert.equal(await old.get('猫'), undefined); // old reader is closed
+  assert.equal(await old.get('犬'), undefined);
+});
+
+test('update during an in-flight get: closed reader returns undefined and caches nothing', async () => {
+  const blob = await makeLookupZip({ id: 'p', entries: ENTRIES });
+  const sha = await sha256Of(blob);
+  const cache = new ShardCache();
+  const pack = await createPackReader(blob, sha, async () => undefined, cache);
+  const inflight = pack.get('猫');
+  await pack.close();
+  assert.equal(await inflight, undefined);
+  assert.equal(cache.get(ShardCache.key('p', sha, shardName(shardOf('猫', 16), 16))), undefined);
+});
+
+test('reopen never loads a newer archive under the old pack', async () => {
+  const blob = await makeLookupZip({ id: 'p', entries: ENTRIES });
+  const state = flaky(blob);
+  const sha = await sha256Of(blob);
+  const cache = new ShardCache();
+  // The reopen callback is what openPacks supplies; here it refuses (the saved sha changed).
+  const pack = await createPackReader(blob, sha, async () => undefined, cache);
+  state.fail = true;
+  assert.equal(await pack.get('猫'), undefined);
+  assert.equal(cache.get(ShardCache.key('p', sha, shardName(shardOf('猫', 16), 16))), undefined);
 });
 
 test('display order', async () => {

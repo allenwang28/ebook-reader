@@ -94,7 +94,6 @@ export async function savePack(pack: Pack, blob: Blob): Promise<void> {
       await tx.done;
       await Promise.all(writes);
     });
-    dictionariesSavedVersion.update((v) => v + 1);
   } catch (error) {
     const quota = isQuotaError(error);
     throw new DictionaryStorageError(
@@ -103,4 +102,5 @@ export async function savePack(pack: Pack, blob: Blob): Promise<void> {
       error
     );
   }
+  dictionariesSavedVersion.update((v) => v + 1);
 }

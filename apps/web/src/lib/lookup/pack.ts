@@ -44,6 +44,10 @@ export class ShardCache {
 		this.evict(() => true, this.totalBytes);
 	}
 
+	clear() {
+		this.entries.clear();
+	}
+
 	/** Drops a pack's entries, except those of `keepSha` when given. */
 	dropPack(packId: string, keepSha?: string) {
 		for (const [key, entry] of this.entries) {
@@ -120,32 +124,46 @@ async function readHeader(zip: Opened) {
 	if (!bloomEntry) return null;
 	const bloomBits = await readEntry(bloomEntry, new Uint8ArrayWriter());
 	const tagsText = await readText(zip, 'tags.json');
-	const tags = tagsText === undefined ? {} : JSON.parse(tagsText);
+	let tags = {};
+	if (tagsText !== undefined) {
+		try {
+			tags = JSON.parse(tagsText);
+		} catch {
+			return null; // corrupt content, not an I/O error: no reopen
+		}
+	}
 	return { meta, bloomBits, tags };
 }
 
-/** Opens one saved pack; null when it is not a format-1 lookup pack (or unreadable twice). */
+async function openWithHeader(blob: Blob) {
+	const zip = await openZip(blob);
+	try {
+		return { zip, header: await readHeader(zip) };
+	} catch (error) {
+		await zip.reader.close().catch(() => undefined);
+		throw error;
+	}
+}
+
+/**
+ * Opens one saved pack; null when it is not a format-1 lookup pack. Throws when the Blob cannot be
+ * read even after one reopen (an I/O failure, not a verdict about the pack).
+ */
 export async function createPackReader(
 	blob: Blob,
 	sha256: string,
 	reopen: () => Promise<Blob | undefined>,
 	cache: ShardCache
 ): Promise<OpenPack | null> {
-	let zip: Opened;
-	let header: Awaited<ReturnType<typeof readHeader>>;
+	let opened: Awaited<ReturnType<typeof openWithHeader>>;
 	try {
-		zip = await openZip(blob);
-		header = await readHeader(zip);
-	} catch {
-		const fresh = await reopen().catch(() => undefined);
-		if (!fresh) return null;
-		try {
-			zip = await openZip(fresh);
-			header = await readHeader(zip);
-		} catch {
-			return null;
-		}
+		opened = await openWithHeader(blob);
+	} catch (error) {
+		const fresh = await reopen();
+		if (!fresh) throw error;
+		opened = await openWithHeader(fresh);
 	}
+	const { zip, header } = opened;
 	if (!header) {
 		await zip.reader.close().catch(() => undefined);
 		return null;
@@ -158,12 +176,17 @@ export async function createPackReader(
 	let closed = false;
 
 	const reopenZip = (stale: Opened): Promise<Opened | undefined> => {
+		if (closed) return Promise.resolve(undefined);
 		if (current !== stale) return Promise.resolve(current);
 		reopening ??= (async () => {
 			try {
 				const fresh = await reopen();
-				if (!fresh) return undefined;
+				if (!fresh || closed) return undefined;
 				const next = await openZip(fresh);
+				if (closed) {
+					await next.reader.close().catch(() => undefined);
+					return undefined;
+				}
 				await stale.reader.close().catch(() => undefined);
 				current = next;
 				return next;
@@ -210,7 +233,7 @@ export async function createPackReader(
 			if (!shard) {
 				stats.shardReads += 1;
 				const text = await readShard(name);
-				if (text === undefined) return undefined;
+				if (text === undefined || closed) return undefined;
 				try {
 					shard = JSON.parse(text) as Record<string, ShardValue<unknown>>;
 				} catch {
@@ -243,7 +266,7 @@ interface Slot {
 	pack: Promise<OpenPack | null>;
 }
 
-const cache = new ShardCache();
+let cache = new ShardCache();
 const slots = new Map<string, Slot>();
 let listed: { version: number; result: Promise<{ packs: OpenPack[]; outdated: number }> } | undefined;
 
@@ -262,16 +285,33 @@ async function listPacks() {
 		if (slot?.sha === p.sha256) continue;
 		if (slot) slot.pack.then((old) => old?.close());
 		cache.dropPack(p.id);
-		const reopen = () => readArchive(p.id);
+		// Only ever reopen the archive this pack was opened from, never a newer revision.
+		const reopen = async () => {
+			const blob = await readArchive(p.id);
+			const now = (await listSaved()).find((q) => q.id === p.id);
+			return blob && now?.sha256 === p.sha256 ? blob : undefined;
+		};
 		const pack = (async () => {
 			const blob = await reopen();
-			return blob ? createPackReader(blob, p.sha256, reopen, cache) : null;
-		})().catch(() => null);
+			return blob ? await createPackReader(blob, p.sha256, reopen, cache) : null;
+		})();
+		pack.catch(() => undefined);
 		slots.set(p.id, { sha: p.sha256, pack });
 	}
+	let transient = false;
 	const opened = await Promise.all(
-		saved.map(async (p) => ({ id: p.id, pack: await slots.get(p.id)!.pack }))
+		saved.map(async (p) => {
+			const slot = slots.get(p.id)!;
+			// A failed read is not cached as "needs update": drop the slot so the next call retries.
+			const pack = await slot.pack.catch(() => {
+				if (slots.get(p.id) === slot) slots.delete(p.id);
+				transient = true;
+				return null;
+			});
+			return { id: p.id, pack };
+		})
 	);
+	if (transient) listed = undefined;
 	const packs = opened
 		.filter((o): o is { id: string; pack: OpenPack } => o.pack !== null)
 		.sort((a, b) => displayCompare(a.id, b.id))
@@ -290,4 +330,12 @@ export function openPacks(): Promise<{ packs: OpenPack[]; outdated: number }> {
 		});
 	}
 	return listed.result;
+}
+
+/** Test only: closes every open pack and forgets all module state. */
+export function __resetPacksForTests() {
+	for (const slot of slots.values()) slot.pack.then((p) => p?.close()).catch(() => undefined);
+	slots.clear();
+	cache = new ShardCache();
+	listed = undefined;
 }
