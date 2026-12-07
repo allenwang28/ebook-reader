@@ -58,7 +58,7 @@
   import Fa from 'svelte-fa';
   import DictionaryTab from '$lib/dictionaries/dictionary-tab.svelte';
   import { downloadPack } from '$lib/dictionaries/download';
-  import { savePack } from '$lib/dictionaries/storage';
+  import { dictionariesSavedVersion, savePack } from '$lib/dictionaries/storage';
   import { createTransfers } from '$lib/dictionaries/transfers';
   import BookOptions from '$lib/library/book-options.svelte';
   import {
@@ -77,14 +77,12 @@
   import type { ReplicationContext } from '$lib/functions/replication/replication-progress';
 
   let managerTab: 'books' | 'dictionaries' = 'books';
-  let dictionariesSavedVersion = 0;
   const dictionaryTransfers = createTransfers({
     downloadPack: (pack, onProgress) => downloadPack(pack, onProgress),
     savePack,
     requestPersist: () => {
       navigator.storage?.persist?.().catch(() => undefined);
-    },
-    onSaved: () => (dictionariesSavedVersion += 1)
+    }
   });
 
   $: if (managerTab !== 'books') selectMode = false;
@@ -1132,7 +1130,7 @@
     {/if}
   {/if}
   {#if managerTab === 'dictionaries'}
-    <DictionaryTab transfers={dictionaryTransfers} savedVersion={dictionariesSavedVersion} />
+    <DictionaryTab transfers={dictionaryTransfers} savedVersion={$dictionariesSavedVersion} />
   {:else if !$bookCards$ || $booksAreLoading$ || (isBrowserSource && !$bookCards$.length && !fedoraListSettled)}
     <div data-testid="books-loading">Loading...</div>
   {:else if $bookCards$.length || cloudBooks.length}

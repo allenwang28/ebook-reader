@@ -7,6 +7,7 @@
  * complete revision untouched.
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { writable } from 'svelte/store';
 
 export interface Pack {
   id: string;
@@ -18,6 +19,9 @@ export interface Pack {
   sha256: string;
   attribution: string;
 }
+
+/** Bumped after every committed savePack so readers re-list saved packs without a reload. */
+export const dictionariesSavedVersion = writable(0);
 
 export const DB_NAME = 'ttsu-dictionaries';
 const DB_VERSION = 1;
@@ -90,6 +94,7 @@ export async function savePack(pack: Pack, blob: Blob): Promise<void> {
       await tx.done;
       await Promise.all(writes);
     });
+    dictionariesSavedVersion.update((v) => v + 1);
   } catch (error) {
     const quota = isQuotaError(error);
     throw new DictionaryStorageError(

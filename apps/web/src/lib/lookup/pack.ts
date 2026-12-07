@@ -1,0 +1,293 @@
+// Reads lookup packs (see types.ts) saved in IndexedDB: Bloom filter, then sharded JSON in a byte LRU.
+import { BlobReader, TextWriter, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js';
+import type { Entry, Writer } from '@zip.js/zip.js';
+import { get as readStore } from 'svelte/store';
+import { dictionariesSavedVersion, listSaved, readArchive } from '../dictionaries/storage.ts';
+import { Bloom, shardName, shardOf } from './hash.ts';
+import type { LookupPackMeta, OpenPack, ShardValue } from './types.ts';
+
+interface CacheEntry {
+	packId: string;
+	sha: string;
+	size: number;
+	value: Record<string, ShardValue<unknown>>;
+}
+
+/** LRU of parsed shards bounded by raw JSON length, per pack and in total. */
+export class ShardCache {
+	private entries = new Map<string, CacheEntry>();
+	private perPackBytes: number;
+	private totalBytes: number;
+
+	constructor(perPackBytes = 2_000_000, totalBytes = 8_000_000) {
+		this.perPackBytes = perPackBytes;
+		this.totalBytes = totalBytes;
+	}
+
+	static key(packId: string, sha: string, name: string) {
+		return `${packId}:${sha}:${name}`;
+	}
+
+	get(key: string) {
+		const entry = this.entries.get(key);
+		if (!entry) return undefined;
+		this.entries.delete(key);
+		this.entries.set(key, entry);
+		return entry.value;
+	}
+
+	set(key: string, packId: string, sha: string, size: number, value: CacheEntry['value']) {
+		this.entries.delete(key);
+		if (size > this.perPackBytes) return;
+		this.entries.set(key, { packId, sha, size, value });
+		this.evict((e) => e.packId === packId, this.perPackBytes);
+		this.evict(() => true, this.totalBytes);
+	}
+
+	/** Drops a pack's entries, except those of `keepSha` when given. */
+	dropPack(packId: string, keepSha?: string) {
+		for (const [key, entry] of this.entries) {
+			if (entry.packId === packId && entry.sha !== keepSha) this.entries.delete(key);
+		}
+	}
+
+	private evict(scope: (e: CacheEntry) => boolean, limit: number) {
+		let used = 0;
+		for (const entry of this.entries.values()) if (scope(entry)) used += entry.size;
+		for (const [key, entry] of this.entries) {
+			if (used <= limit) break;
+			if (!scope(entry)) continue;
+			this.entries.delete(key);
+			used -= entry.size;
+		}
+	}
+}
+
+interface Opened {
+	reader: ZipReader<Blob>;
+	files: Map<string, Entry>;
+}
+
+async function openZip(blob: Blob): Promise<Opened> {
+	const reader = new ZipReader(new BlobReader(blob), { useWebWorkers: false });
+	try {
+		const files = new Map<string, Entry>();
+		for (const entry of await reader.getEntries()) files.set(entry.filename, entry);
+		return { reader, files };
+	} catch (error) {
+		await reader.close().catch(() => undefined);
+		throw error;
+	}
+}
+
+function readEntry<T>(entry: Entry, writer: Writer<T>): Promise<T> {
+	if (entry.directory || !entry.getData) throw new Error(`not a file: ${entry.filename}`);
+	return entry.getData(writer);
+}
+
+async function readText(zip: Opened, name: string): Promise<string | undefined> {
+	const entry = zip.files.get(name);
+	if (!entry || entry.directory) return undefined;
+	return readEntry(entry, new TextWriter());
+}
+
+function validMeta(value: unknown): value is LookupPackMeta {
+	const m = value as Partial<LookupPackMeta> | null;
+	return (
+		!!m &&
+		m.format === 1 &&
+		typeof m.id === 'string' &&
+		typeof m.shards === 'number' &&
+		m.shards > 0 &&
+		typeof m.maxKeyLength === 'number' &&
+		!!m.bloom &&
+		typeof m.bloom.bits === 'number' &&
+		typeof m.bloom.hashes === 'number'
+	);
+}
+
+async function readHeader(zip: Opened) {
+	const metaText = await readText(zip, 'meta.json');
+	if (metaText === undefined) return null;
+	let meta: unknown;
+	try {
+		meta = JSON.parse(metaText);
+	} catch {
+		return null;
+	}
+	if (!validMeta(meta)) return null;
+	const bloomEntry = zip.files.get('bloom.bin');
+	if (!bloomEntry) return null;
+	const bloomBits = await readEntry(bloomEntry, new Uint8ArrayWriter());
+	const tagsText = await readText(zip, 'tags.json');
+	const tags = tagsText === undefined ? {} : JSON.parse(tagsText);
+	return { meta, bloomBits, tags };
+}
+
+/** Opens one saved pack; null when it is not a format-1 lookup pack (or unreadable twice). */
+export async function createPackReader(
+	blob: Blob,
+	sha256: string,
+	reopen: () => Promise<Blob | undefined>,
+	cache: ShardCache
+): Promise<OpenPack | null> {
+	let zip: Opened;
+	let header: Awaited<ReturnType<typeof readHeader>>;
+	try {
+		zip = await openZip(blob);
+		header = await readHeader(zip);
+	} catch {
+		const fresh = await reopen().catch(() => undefined);
+		if (!fresh) return null;
+		try {
+			zip = await openZip(fresh);
+			header = await readHeader(zip);
+		} catch {
+			return null;
+		}
+	}
+	if (!header) {
+		await zip.reader.close().catch(() => undefined);
+		return null;
+	}
+	const { meta, bloomBits, tags } = header;
+	const bloom = new Bloom(bloomBits, meta.bloom.bits, meta.bloom.hashes);
+	const stats = { shardReads: 0 };
+	let current = zip;
+	let reopening: Promise<Opened | undefined> | undefined;
+	let closed = false;
+
+	const reopenZip = (stale: Opened): Promise<Opened | undefined> => {
+		if (current !== stale) return Promise.resolve(current);
+		reopening ??= (async () => {
+			try {
+				const fresh = await reopen();
+				if (!fresh) return undefined;
+				const next = await openZip(fresh);
+				await stale.reader.close().catch(() => undefined);
+				current = next;
+				return next;
+			} catch {
+				return undefined;
+			} finally {
+				reopening = undefined;
+			}
+		})();
+		return reopening;
+	};
+
+	const readShard = async (name: string): Promise<string | undefined> => {
+		const attempt = async (z: Opened) => {
+			const entry = z.files.get(name);
+			return entry && !entry.directory ? await readEntry(entry, new TextWriter()) : '{}';
+		};
+		const first = current;
+		try {
+			return await attempt(first);
+		} catch {
+			const next = await reopenZip(first);
+			if (!next) return undefined;
+			try {
+				return await attempt(next);
+			} catch {
+				return undefined;
+			}
+		}
+	};
+
+	return {
+		meta,
+		sha256,
+		tags,
+		stats,
+		async get(key) {
+			if (closed) return undefined;
+			if ([...key].length > meta.maxKeyLength) return undefined;
+			if (!bloom.has(key)) return undefined;
+			const name = shardName(shardOf(key, meta.shards), meta.shards);
+			const cacheKey = ShardCache.key(meta.id, sha256, name);
+			let shard = cache.get(cacheKey);
+			if (!shard) {
+				stats.shardReads += 1;
+				const text = await readShard(name);
+				if (text === undefined) return undefined;
+				try {
+					shard = JSON.parse(text) as Record<string, ShardValue<unknown>>;
+				} catch {
+					return undefined;
+				}
+				cache.set(cacheKey, meta.id, sha256, text.length, shard);
+			}
+			return Object.hasOwn(shard, key) ? shard[key] : undefined;
+		},
+		async close() {
+			closed = true;
+			await current.reader.close().catch(() => undefined);
+		}
+	};
+}
+
+const DISPLAY_ORDER = ['jitendex-en', 'reikai-ja', 'jmdict-en', 'jmnedict-en'];
+
+function displayCompare(a: string, b: string) {
+	const ia = DISPLAY_ORDER.indexOf(a);
+	const ib = DISPLAY_ORDER.indexOf(b);
+	if (ia >= 0 && ib >= 0) return ia - ib;
+	if (ia >= 0) return -1;
+	if (ib >= 0) return 1;
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+interface Slot {
+	sha: string;
+	pack: Promise<OpenPack | null>;
+}
+
+const cache = new ShardCache();
+const slots = new Map<string, Slot>();
+let listed: { version: number; result: Promise<{ packs: OpenPack[]; outdated: number }> } | undefined;
+
+async function listPacks() {
+	const saved = await listSaved();
+	const live = new Set(saved.map((p) => p.id));
+	for (const [id, slot] of slots) {
+		if (!live.has(id)) {
+			slots.delete(id);
+			cache.dropPack(id);
+			slot.pack.then((p) => p?.close());
+		}
+	}
+	for (const p of saved) {
+		const slot = slots.get(p.id);
+		if (slot?.sha === p.sha256) continue;
+		if (slot) slot.pack.then((old) => old?.close());
+		cache.dropPack(p.id);
+		const reopen = () => readArchive(p.id);
+		const pack = (async () => {
+			const blob = await reopen();
+			return blob ? createPackReader(blob, p.sha256, reopen, cache) : null;
+		})().catch(() => null);
+		slots.set(p.id, { sha: p.sha256, pack });
+	}
+	const opened = await Promise.all(
+		saved.map(async (p) => ({ id: p.id, pack: await slots.get(p.id)!.pack }))
+	);
+	const packs = opened
+		.filter((o): o is { id: string; pack: OpenPack } => o.pack !== null)
+		.sort((a, b) => displayCompare(a.id, b.id))
+		.map((o) => o.pack);
+	return { packs, outdated: opened.length - packs.length };
+}
+
+/** Format-1 packs in display order, plus the count of saved packs that are not lookup packs. */
+export function openPacks(): Promise<{ packs: OpenPack[]; outdated: number }> {
+	const version = readStore(dictionariesSavedVersion);
+	if (!listed || listed.version !== version) {
+		const result = listPacks();
+		listed = { version, result };
+		result.catch(() => {
+			if (listed?.result === result) listed = undefined;
+		});
+	}
+	return listed.result;
+}
