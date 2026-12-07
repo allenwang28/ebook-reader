@@ -189,32 +189,31 @@ function counting(packs) {
 
 const reads = (packs) => packs.reduce((n, p) => n + p.stats.shardReads, 0);
 
-test('stops at the first blank character', async () => {
-  const entries = { ...MAIN, 'る。': { e: [rec('る。', 'る')] }, る: { e: [rec('る', 'る')] } };
-  const packs = await setup(entries, NAMES);
-  const calls = counting(packs);
-  const plain = await matchText('る', packs);
-  const plainReads = reads(packs);
-  const plainCalls = calls.length;
-  calls.length = 0;
-  for (const p of packs) p.stats.shardReads = 0;
-  // Fresh cache is not available here, so compare key lookups, which the blank cut shrinks to the same set.
-  const cut = await matchText('る。です…', packs);
-  assert.deepEqual(cut?.hits.map((h) => h.record[0]), plain?.hits.map((h) => h.record[0]));
-  assert.equal(calls.length, plainCalls);
-  assert.ok(calls.every((c) => !/[。…]/.test(c)));
-  assert.equal(reads(packs) <= plainReads, true);
-  assert.equal(await matchText('。る', packs), null);
+test('a key containing a middle dot still matches as the longest match', async () => {
+  const entries = { ...MAIN, 'アー・ベー': { e: [rec('アー・ベー', 'あーべー', '', 30)] }, アー: { e: [rec('アー', 'あー', '', 31)] } };
+  const packs = await setup(entries, null);
+  const m = await matchText('アー・ベーが', packs);
+  assert.equal(m.length, 5);
+  assert.equal(m.hits[0].record[0], 'アー・ベー');
+});
+
+test('a set phrase containing a comma still matches', async () => {
+  const entries = { ...MAIN, '行く、行かない': { e: [rec('行く、行かない', 'いくいかない', '', 32)] } };
+  const packs = await setup(entries, null);
+  const m = await matchText('行く、行かないが', packs);
+  assert.equal(m.length, 7);
+  assert.equal(m.hits[0].record[0], '行く、行かない');
 });
 
 test('a key is looked up once per pack within one call', async () => {
   const packs = await setup(MAIN, NAMES);
   const calls = counting(packs);
   await matchText('食べさせられなかった', packs);
+  assert.deepEqual(calls.filter((c, i) => calls.indexOf(c) !== i), []);
+  calls.length = 0;
   await matchText('さめるのが', packs);
   assert.equal(new Set(calls).size > 0, true);
   const dup = calls.filter((c, i) => calls.indexOf(c) !== i);
-  // Two matchText calls: nothing repeats inside either one; the second shares no keys with the first.
   assert.deepEqual(dup, []);
 });
 

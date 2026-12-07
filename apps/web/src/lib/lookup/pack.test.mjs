@@ -214,9 +214,25 @@ test('closing during a shared in-flight read: every waiter gets undefined, nothi
   const sha = await sha256Of(blob);
   const cache = new ShardCache();
   const pack = await createPackReader(blob, sha, async () => undefined, cache);
+  // Hold the zip read open so the shard text arrives only after close(): the closed guard must reject it.
+  const realText = Blob.prototype.slice;
+  let release;
+  const gate = new Promise((r) => (release = r));
+  blob.slice = (...args) => {
+    const part = realText.apply(blob, args);
+    const arrayBuffer = part.arrayBuffer.bind(part);
+    part.arrayBuffer = async () => {
+      await gate;
+      return arrayBuffer();
+    };
+    return part;
+  };
   const both = Promise.all([pack.get('猫'), pack.get('猫')]);
-  await pack.close();
+  const closing = pack.close();
+  release();
+  await closing;
   assert.deepEqual(await both, [undefined, undefined]);
+  assert.equal(pack.stats.shardReads, 1);
   assert.equal(cache.get(ShardCache.key('p', sha, shardName(shardOf('猫', 16), 16))), undefined);
 });
 

@@ -3,7 +3,6 @@ import { deinflect, katakanaToHiragana, rulesMask } from './deinflect.ts';
 import type { Candidate } from './deinflect.ts';
 import { canonicalReading } from './entry.ts';
 import type { Hit } from './entry.ts';
-import { isBlankChar } from './scan.ts';
 import type { OpenPack, ShardValue, TermRecord } from './types.ts';
 
 export const NAMES_PACK_ID = 'jmnedict-en';
@@ -102,10 +101,7 @@ function nameAt(get: Getter, prefix: string, packs: OpenPack[]): Promise<Hit[]> 
 
 /** `text` is up to 16 code points starting at the tapped character. Null when no pack matched. */
 export async function matchText(text: string, packs: OpenPack[]): Promise<Match | null> {
-	// No dictionary key contains punctuation or whitespace, so nothing past the first blank can match.
-	const scanned = [...text].slice(0, MAX_SCAN);
-	const blank = scanned.findIndex(isBlankChar);
-	const chars = blank < 0 ? scanned : scanned.slice(0, blank);
+	const chars = [...text].slice(0, MAX_SCAN);
 	const get = memoGetter();
 	const terms = packs.filter((p) => p.meta.kind === 'terms');
 	const main = terms.filter((p) => p.meta.id !== NAMES_PACK_ID);
