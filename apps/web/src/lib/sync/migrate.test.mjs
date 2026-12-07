@@ -78,3 +78,20 @@ test('full pull removes stale offline seed', async () => {
 	assert.equal(get(savedWords).size, 0);
 	assert.equal(await (await openSyncDb()).get('meta', 'seeded'), false);
 });
+test('legacy rows omit undefined fields and corrupt rows are skipped', async () => {
+	await legacy([
+		{ id: 'bad1', expression: 'X', op: 'bogus' },
+		{ expression: 'Y', op: 'save' },
+		{ id: 'bad2', op: 'save' },
+		{ id: 'ok', expression: 'C', op: 'save' }
+	]);
+	await init();
+	const entries = await (await openSyncDb()).getAll('outbox');
+	assert.deepEqual(
+		entries.map((e) => e.id),
+		['ok', 'ok-h']
+	);
+	assert.deepEqual(entries[0].data, { saved: true, expression: 'C', reading: '' });
+	assert.ok(!('gloss' in entries[0].data) && !('dictionaries' in entries[0].data));
+	assert.equal(get(savedWords).has(saveKey('C', '')), true);
+});

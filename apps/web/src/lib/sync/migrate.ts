@@ -29,6 +29,7 @@ function convert(row: LegacySave, device: string): LogEntry[] {
 		gloss,
 		frequency
 	} = row;
+	if (typeof id !== 'string' || !id || typeof expression !== 'string' || !expression) return [];
 	const base = {
 		id,
 		at: normalizeAt(row.at),
@@ -36,16 +37,18 @@ function convert(row: LegacySave, device: string): LogEntry[] {
 		type: 'word',
 		key: expression + '\0' + reading
 	};
-	const context = { surface, sentence, book };
+	const defined = (o: Record<string, unknown>) =>
+		Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+	const context = defined({ surface, sentence, book });
 	if (op === 'unsave') return [{ ...base, op: 'set', data: { saved: false } }];
 	if (op === 'seen')
 		return [{ ...base, op: 'append', data: { kind: 'seen', app: 'reader', ...context } }];
-	if (op !== 'save') throw new Error('Unknown legacy save operation');
+	if (op !== 'save') return [];
 	return [
 		{
 			...base,
 			op: 'set',
-			data: { saved: true, expression, reading, ...context, dictionaries, gloss, frequency }
+			data: defined({ saved: true, expression, reading, ...context, dictionaries, gloss, frequency })
 		},
 		{ ...base, id: id + '-h', op: 'append', data: { kind: 'saved', app: 'reader', ...context } }
 	];

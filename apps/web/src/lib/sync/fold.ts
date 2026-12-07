@@ -22,7 +22,9 @@ export function applyEntry(record: FoldedRecord | undefined, entry: LogEntry): F
 		return { ...row, deleted: stamp, fields: Object.fromEntries(fields) };
 	}
 	const updates = Object.entries(entry.data).filter(
-		([key]) => !Object.hasOwn(row.fields, key) || compareStamp(stamp, row.fields[key].stamp) > 0
+		([key, value]) =>
+			value !== undefined &&
+			(!Object.hasOwn(row.fields, key) || compareStamp(stamp, row.fields[key].stamp) > 0)
 	);
 	return {
 		...row,
