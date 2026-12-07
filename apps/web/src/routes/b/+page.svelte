@@ -33,6 +33,7 @@
   } from '$lib/components/book-reader/types';
   import LogReportDialog from '$lib/components/log-report-dialog.svelte';
   import MessageDialog from '$lib/components/message-dialog.svelte';
+  import { OPEN_SYNC_TIMEOUT_MS } from '$lib/library/list';
   import StyleSheetRenderer from '$lib/components/style-sheet-renderer.svelte';
   import {
     autoBookmark$,
@@ -281,7 +282,22 @@
         bookData.lastBookOpen = new Date().getTime();
 
         await localStorageHandler.updateLastRead(bookData);
-        await syncDownData(externalStorageHandler, currentContext);
+        // ttsu-host: both open-time Fedora steps share one deadline; if Fedora doesn't answer,
+        // read the local copy (later pushes still try Fedora).
+        const fedoraOpen =
+          !!externalStorageHandler &&
+          (bookData.storageSource || $syncTarget$) === StorageSourceDefault.GDRIVE_DEFAULT;
+        const fedoraDeadline = Date.now() + OPEN_SYNC_TIMEOUT_MS;
+        let fedoraAnswered = true;
+
+        if (fedoraOpen) {
+          fedoraAnswered = !!(await beforeFedoraDeadline(
+            (signal) => syncDownData(externalStorageHandler, currentContext, signal),
+            fedoraDeadline
+          ));
+        } else {
+          await syncDownData(externalStorageHandler, currentContext);
+        }
 
         if (!$statisticsEnabled$) {
           const wasNew = (
@@ -293,7 +309,19 @@
           }
         }
 
-        bookData = await saveExternalLastRead(externalStorageHandler, bookData);
+        if (!fedoraOpen) {
+          bookData = await saveExternalLastRead(externalStorageHandler, bookData);
+        } else if (fedoraAnswered) {
+          const localBookData = bookData;
+          const saved = await beforeFedoraDeadline(
+            () => saveExternalLastRead(externalStorageHandler, localBookData, true),
+            fedoraDeadline
+          );
+
+          if (saved) {
+            bookData = saved.value;
+          }
+        }
 
         if (bookData.language) {
           document.documentElement.lang = bookData.language;
@@ -905,20 +933,7 @@
     }
 
     if (storageSourceName === StorageSourceDefault.GDRIVE_DEFAULT) {
-      if (!$isOnline$) {
-        dialogManager.dialogs$.next([
-          {
-            component: MessageDialog,
-            props: {
-              title: 'Load Error',
-              message:
-                'Sync disabled due to missing Online Connection - refresh Page after going Online to try again'
-            }
-          }
-        ]);
-
-        return undefined;
-      }
+      // ttsu-host: no online check; offline requests fail fast and fall back silently on open.
 
       return getStorageHandler(
         window,
@@ -1011,9 +1026,61 @@
     return undefined;
   }
 
+  // ttsu-host: Fedora didn't answer before the deadline.
+  const FEDORA_TIMEOUT = new Error('Fedora did not answer in time');
+
+  /** A timeout or a network-level failure (status 0): Fedora is unreachable, not broken. */
+  function isFedoraUnreachable(error: any) {
+    const text = typeof error === 'string' ? error : String(error?.message ?? '');
+
+    return (
+      error === FEDORA_TIMEOUT ||
+      error instanceof TypeError ||
+      text === FEDORA_TIMEOUT.message ||
+      /Received Status 0\b/.test(text)
+    );
+  }
+
+  /**
+   * `work`'s result, or undefined (logged, no dialog) if Fedora is unreachable by `deadline`.
+   * At the deadline `work`'s signal is aborted, so its late answers are dropped, not saved.
+   */
+  async function beforeFedoraDeadline<T>(
+    work: (signal: AbortSignal) => Promise<T>,
+    deadline: number
+  ) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      const value = await Promise.race([
+        work(controller.signal),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(FEDORA_TIMEOUT);
+          }, Math.max(0, deadline - Date.now()));
+        })
+      ]);
+
+      return { value };
+    } catch (error: any) {
+      if (!isFedoraUnreachable(error)) {
+        throw error;
+      }
+
+      logger.warn(`Fedora unreachable: ${error.message}`);
+
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function saveExternalLastRead(
     storageHandler: BaseStorageHandler | undefined,
-    localBookData: BooksDbBookData
+    localBookData: BooksDbBookData,
+    quietWhenUnreachable = false
   ) {
     if (!storageHandler) {
       return localBookData;
@@ -1042,6 +1109,10 @@
     const dataToReturn = { id, ...bookData };
 
     await storageHandler.updateLastRead(dataToReturn).catch((error: any) => {
+      if (quietWhenUnreachable && isFedoraUnreachable(error)) {
+        throw error;
+      }
+
       const message = `Failed to update last read on external storage: ${error.message}`;
 
       logger.warn(message);
@@ -1062,7 +1133,8 @@
 
   async function syncDownData(
     storageHandler: BaseStorageHandler | undefined,
-    context: ReplicationContext
+    context: ReplicationContext,
+    cancelSignal?: AbortSignal
   ) {
     if (localStorageHandler && storageHandler) {
       storageHandler.startContext(context);
@@ -1085,7 +1157,8 @@
           StorageDataType.READING_GOALS,
           StorageDataType.AUDIOBOOK,
           StorageDataType.SUBTITLE
-        ]
+        ],
+        cancelSignal
       );
 
       if (error) {
@@ -1255,19 +1328,29 @@
       currentHandlerStorageSource
     );
 
-    const error = await replicateData(
-      localStorageHandler,
-      externalStorageHandler,
-      !isSilent && $storageSource$ === externalStorageHandler.storageType,
-      [
-        {
-          id: $rawBookData$.id,
-          title: $rawBookData$.title,
-          imagePath: $rawBookData$.coverImage
-        }
-      ],
-      dataToReplicate
-    ).catch((err: any) => err.message);
+    const targetHandler = externalStorageHandler;
+    const context = {
+      id: $rawBookData$.id,
+      title: $rawBookData$.title,
+      imagePath: $rawBookData$.coverImage
+    };
+    const push = (cancelSignal?: AbortSignal): Promise<string> =>
+      replicateData(
+        localStorageHandler,
+        targetHandler,
+        !isSilent && $storageSource$ === targetHandler.storageType,
+        [context],
+        dataToReplicate,
+        cancelSignal
+      ).catch((err: any) => err.message);
+    // ttsu-host: a push to Fedora gives up at the deadline, so leaving never waits longer and a
+    // hung push can't keep isReplicating set; unreachable errors keep the data queued, no dialog.
+    const toFedora = currentHandlerStorageSource === StorageSourceDefault.GDRIVE_DEFAULT;
+    const error = toFedora
+      ? ((await beforeFedoraDeadline(push, Date.now() + OPEN_SYNC_TIMEOUT_MS))?.value ??
+        FEDORA_TIMEOUT.message)
+      : await push();
+    const fedoraUnreachable = toFedora && !!error && isFedoraUnreachable(error);
 
     externalStorageHandler.updateSettings(
       window,
@@ -1283,7 +1366,9 @@
     isReplicating = false;
 
     if (error) {
-      if (!isSilent) {
+      if (fedoraUnreachable) {
+        logger.warn(`Fedora unreachable, data stays queued: ${error}`);
+      } else if (!isSilent) {
         const showReport = logger.errorCount > 1;
 
         logger.warn(error);
