@@ -12,7 +12,8 @@ import { sentenceAround } from './sentence.ts';
 export type TapResult =
 	| { kind: 'entry'; entry: Entry; rect: DOMRect; ranges: Range[] }
 	| { kind: 'none' }
-	| { kind: 'outdated' };
+	| { kind: 'outdated' }
+	| { kind: 'nodict' };
 
 interface Deps {
 	openPacks: typeof openPacks;
@@ -134,10 +135,11 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 				opts.onBlank();
 				return;
 			}
-			const { packs, outdated } = await d.openPacks();
+			const { packs, outdated, failed } = await d.openPacks();
 			if (mine !== token) return;
 			if (!packs.some((p) => p.meta.kind === 'terms')) {
-				emit(outdated > 0 ? { kind: 'outdated' } : { kind: 'none' });
+				// 'nodict' only when the listing is complete: a failed read may be a term pack.
+				emit(outdated > 0 ? { kind: 'outdated' } : failed ? { kind: 'none' } : { kind: 'nodict' });
 				return;
 			}
 			const { used, match } = await lookup(tap, packs);

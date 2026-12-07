@@ -131,9 +131,21 @@ test('second failure returns undefined without throwing', async () => {
 test('old raw pack counted as outdated and skipped', async () => {
   await savePackFromZip({ id: 'old', entries: {}, noMeta: true });
   await savePackFromZip({ id: 'jitendex-en', entries: ENTRIES });
-  const { packs, outdated } = await openPacks();
+  const { packs, outdated, failed } = await openPacks();
   assert.deepEqual(packs.map((p) => p.meta.id), ['jitendex-en']);
   assert.equal(outdated, 1);
+  assert.equal(failed, 0);
+});
+
+test('a pack that fails to open is counted as failed, not outdated', async () => {
+  await savePackFromZip({ id: 'jitendex-en', entries: ENTRIES });
+  const { savePack } = await import('../dictionaries/storage.ts');
+  const junk = new Blob([new Uint8Array([1, 2, 3, 4])]);
+  await savePack({ id: 'broken', title: 'b', sourceLanguage: 'ja', targetLanguage: 'en', revision: '1', bytes: 4, sha256: await sha256Of(junk), attribution: 't' }, junk);
+  const { packs, outdated, failed } = await openPacks();
+  assert.deepEqual(packs.map((p) => p.meta.id), ['jitendex-en']);
+  assert.equal(outdated, 0);
+  assert.equal(failed, 1);
 });
 
 test('openPacks re-lists after dictionariesSavedVersion bump', async () => {

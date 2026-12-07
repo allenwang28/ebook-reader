@@ -229,7 +229,6 @@
   let showReaderImageGallery = false;
   let dismissDialogs = true;
   let lookupResult: TapResult | null = null;
-  let lookupSeq = 0;
   let sheetPausedTracker = false;
   let sheetScrollStart: { x: number; y: number } | undefined;
   let detachTapLookup: (() => void) | undefined;
@@ -629,6 +628,8 @@
     void flushLookups();
     stopLookupFlushTriggers = startLookupFlushTriggers();
     // Capture phase: close (and resume the tracker) before any element handler runs or stops it.
+    // pointerdown too: iOS Safari often sends no click for taps on non-clickable areas.
+    window.addEventListener('pointerdown', onLookupOutsideClick, true);
     window.addEventListener('click', onLookupOutsideClick, true);
     window.addEventListener('scroll', onLookupScroll, { passive: true });
   });
@@ -637,10 +638,10 @@
     detachTapLookup?.();
     stopLookupFlushTriggers?.();
     if (browser) {
+      window.removeEventListener('pointerdown', onLookupOutsideClick, true);
       window.removeEventListener('click', onLookupOutsideClick, true);
       window.removeEventListener('scroll', onLookupScroll);
     }
-    lookupSeq += 1;
     sheetPausedTracker = false;
   });
 
@@ -656,21 +657,9 @@
   }
 
   function onLookupResult(r: TapResult) {
-    const seq = ++lookupSeq;
-    if (r.kind !== 'none') {
-      showLookupSheet(r);
-      return;
-    }
-    // `none` covers both "no term dictionary" and "no entry for this word": only the first shows
-    // a message; a word with no entry just closes the sheet.
-    openPacks()
-      .then(({ packs }) => packs.some((p) => p.meta.kind === 'terms'))
-      .catch(() => false)
-      .then((hasTerms) => {
-        if (seq !== lookupSeq) return;
-        if (hasTerms) closeLookupSheet();
-        else showLookupSheet(r);
-      });
+    // A word with no entry (or a failed lookup) just closes the sheet.
+    if (r.kind === 'none') closeLookupSheet();
+    else showLookupSheet(r);
   }
 
   function showLookupSheet(r: TapResult) {
@@ -685,7 +674,6 @@
   }
 
   function closeLookupSheet() {
-    lookupSeq += 1;
     if (!lookupResult) return;
     lookupResult = null;
     sheetScrollStart = undefined;
@@ -697,7 +685,7 @@
     }
   }
 
-  function onLookupOutsideClick(e: MouseEvent) {
+  function onLookupOutsideClick(e: Event) {
     if (!lookupResult) return;
     const target = e.target as Element | null;
     if (target?.closest?.('.lookup-sheet, .book-content')) return;

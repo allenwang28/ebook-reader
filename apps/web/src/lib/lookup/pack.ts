@@ -280,22 +280,31 @@ interface Slot {
 
 let cache = new ShardCache();
 const slots = new Map<string, Slot>();
-let listed: { version: number; result: Promise<{ packs: OpenPack[]; outdated: number }> } | undefined;
+export interface OpenedPacks {
+	/** Format-1 packs in display order. */
+	packs: OpenPack[];
+	/** Saved packs that are not lookup packs (they need an update). */
+	outdated: number;
+	/** Saved packs that could not be read this time (retried on the next call). */
+	failed: number;
+}
 
-async function listPacks() {
+let listed: { version: number; result: Promise<OpenedPacks> } | undefined;
+
+async function listPacks(): Promise<OpenedPacks> {
 	const saved = await listSaved();
 	const live = new Set(saved.map((p) => p.id));
 	for (const [id, slot] of slots) {
 		if (!live.has(id)) {
 			slots.delete(id);
 			cache.dropPack(id);
-			slot.pack.then((p) => p?.close());
+			slot.pack.then((p) => p?.close()).catch(() => undefined);
 		}
 	}
 	for (const p of saved) {
 		const slot = slots.get(p.id);
 		if (slot?.sha === p.sha256) continue;
-		if (slot) slot.pack.then((old) => old?.close());
+		if (slot) slot.pack.then((old) => old?.close()).catch(() => undefined);
 		cache.dropPack(p.id);
 		// Only ever reopen the archive this pack was opened from, never a newer revision.
 		const reopen = async () => {
@@ -310,29 +319,30 @@ async function listPacks() {
 		pack.catch(() => undefined);
 		slots.set(p.id, { sha: p.sha256, pack });
 	}
-	let transient = false;
+	let failed = 0;
 	const opened = await Promise.all(
 		saved.map(async (p) => {
 			const slot = slots.get(p.id)!;
 			// A failed read is not cached as "needs update": drop the slot so the next call retries.
 			const pack = await slot.pack.catch(() => {
 				if (slots.get(p.id) === slot) slots.delete(p.id);
-				transient = true;
-				return null;
+				failed += 1;
+				return undefined;
 			});
 			return { id: p.id, pack };
 		})
 	);
-	if (transient) listed = undefined;
+	if (failed) listed = undefined;
 	const packs = opened
-		.filter((o): o is { id: string; pack: OpenPack } => o.pack !== null)
+		.filter((o): o is { id: string; pack: OpenPack } => !!o.pack)
 		.sort((a, b) => displayCompare(a.id, b.id))
 		.map((o) => o.pack);
-	return { packs, outdated: opened.length - packs.length };
+	const outdated = opened.filter((o) => o.pack === null).length;
+	return { packs, outdated, failed };
 }
 
-/** Format-1 packs in display order, plus the count of saved packs that are not lookup packs. */
-export function openPacks(): Promise<{ packs: OpenPack[]; outdated: number }> {
+/** The saved packs, opened; cached until the saved dictionaries change or a read fails. */
+export function openPacks(): Promise<OpenedPacks> {
 	const version = readStore(dictionariesSavedVersion);
 	if (!listed || listed.version !== version) {
 		const result = listPacks();

@@ -215,15 +215,23 @@ test('a blank tap invalidates a pending lookup', async () => {
   assert.equal(s.log.blanks, 1);
 });
 
-test('no term pack: none, or outdated when packs are outdated', async () => {
-  for (const [outdated, kind] of [[0, 'none'], [2, 'outdated']]) {
-    const s = setup({ openPacks: async () => ({ packs: [{ meta: { kind: 'kanji' } }], outdated }) });
+test('no term pack: nodict, outdated when packs are outdated, none when a pack failed to open', async () => {
+  for (const [outdated, failed, kind] of [[0, 0, 'nodict'], [2, 0, 'outdated'], [2, 1, 'outdated'], [0, 1, 'none']]) {
+    const s = setup({ openPacks: async () => ({ packs: [{ meta: { kind: 'kanji' } }], outdated, failed }) });
     down(s.el);
     click(s.el);
     await tick();
     assert.deepEqual(s.log.results, [{ kind }]);
     assert.equal(s.log.recorded.length, 0);
   }
+});
+
+test('openPacks failure: none, never nodict', async () => {
+  const s = setup({ openPacks: async () => { throw new Error('idb'); } });
+  down(s.el);
+  click(s.el);
+  await tick();
+  assert.deepEqual(s.log.results, [{ kind: 'none' }]);
 });
 
 test('openPacks is called on every tap', async () => {
