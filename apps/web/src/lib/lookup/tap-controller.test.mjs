@@ -1,6 +1,8 @@
 // node --experimental-strip-types --test src/lib/lookup/tap-controller.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { el as domEl, fakeDoc, txt } from './fakedom.mjs';
+import { rangesFor as realRangesFor, tapTextAt, withLookback as realLookback } from './scan.ts';
 import { attachTapLookup } from './tap-controller.ts';
 
 const termPack = { meta: { kind: 'terms', id: 'jitendex-en' }, stats: { shardReads: 0 } };
@@ -322,12 +324,103 @@ test('names-only entry is recorded from names[0], highlight uses nameLength', as
   assert.deepEqual(s.log.recorded[0].dictionaries, [{ id: 'jmnedict-en', revision: 'n1', sequence: 5 }]);
 });
 
-test('only shown blocks are recorded (suppressed JMdict omitted)', async () => {
+test('recorded dictionaries equal the ids of the headword shown blocks', async () => {
   const s = setup();
   down(s.el);
   click(s.el);
   await tick();
-  assert.equal(s.log.recorded[0].dictionaries.some((d) => d.id === 'jmdict-en'), false);
+  assert.deepEqual(
+    s.log.recorded[0].dictionaries.map((d) => d.id),
+    headword().blocks.map((b) => b.packId)
+  );
+  assert.equal(s.log.recorded[0].dictionaries.length, 2);
+});
+
+test('lookback highlight uses the real scan.ts offsets starting at the match start', async () => {
+  const node = txt('食べる。です');
+  const fd = fakeDoc(domEl('P', node));
+  const cr = fd.createRange;
+  fd.createRange = () => Object.assign(cr(), { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1, bottom: 1 }) });
+  const tapped = tapTextAt(node, 2, 16); // る。です
+  const s = setup({
+    textAtPoint: () => tapped,
+    withLookback: realLookback,
+    rangesFor: realRangesFor,
+    matchText: async (text) =>
+      text === '食べる。です' ? { length: 3, hits: [], nameLength: 0, nameHits: [] } : null
+  });
+  down(s.el);
+  click(s.el);
+  await tick();
+  const r = s.log.results[0];
+  assert.equal(r.kind, 'entry');
+  assert.deepEqual(r.ranges.map((x) => [x.start[1], x.end[1]]), [[0, 3]]);
+});
+
+test('lookback is rejected when a name-less match does not cover the tapped char', async () => {
+  const s = setup({
+    textAtPoint: () => tapText('ん', 0),
+    withLookback: (t, back) => tapText('X'.repeat(back) + t.text, back),
+    matchText: async (text) => (text === 'ん' ? null : { length: 0, hits: [], nameLength: 1, nameHits: [] })
+  });
+  down(s.el);
+  click(s.el);
+  await tick();
+  assert.deepEqual(s.log.results, [{ kind: 'none' }]);
+});
+
+test('names-only lookback accepted when nameLength covers the tapped char', async () => {
+  const name = headword({ expression: '村上', blocks: [{ packId: 'jmnedict-en', revision: 'n', records: [['村上', '', null, '', 0, [], 5, '']] }] });
+  const s = setup({
+    textAtPoint: () => tapText('上', 0),
+    withLookback: (t, back) => tapText('X'.repeat(back) + t.text, back),
+    matchText: async (text) =>
+      text === '上' ? null : { length: 0, hits: [], nameLength: text.length, nameHits: [] },
+    buildEntry: async () => ({ surface: 'x', headwords: [], names: [name], kanji: [] })
+  });
+  down(s.el);
+  click(s.el);
+  await tick();
+  assert.equal(s.log.results[0].kind, 'entry');
+  assert.deepEqual(s.log.results[0].ranges.map((r) => r.tag), ['X上:2']);
+  assert.equal(s.log.recorded[0].expression, '村上');
+});
+
+test('detach drops in-flight lookups', async () => {
+  let gate;
+  const s = setup({
+    matchText: () => new Promise((r) => (gate = () => r({ length: 3, hits: [], nameLength: 0, nameHits: [] })))
+  });
+  down(s.el);
+  click(s.el);
+  await tick();
+  s.detach();
+  gate();
+  await tick();
+  assert.equal(s.log.results.length, 0);
+  assert.equal(s.log.recorded.length, 0);
+});
+
+test('an onResult that throws is not called a second time', async () => {
+  let calls = 0;
+  const s = setup();
+  s.detach();
+  const el = fakeEl();
+  attachTapLookup(el, {
+    enabled: () => true,
+    overlayOpen: () => false,
+    bookTitle: () => 'B',
+    onResult: () => {
+      calls++;
+      throw new Error('ui');
+    },
+    onBlank: () => {},
+    deps: s.deps
+  });
+  down(el);
+  click(el);
+  await tick();
+  assert.equal(calls, 1);
 });
 
 test('errors never escape', async () => {
@@ -336,4 +429,5 @@ test('errors never escape', async () => {
   click(s.el);
   await tick();
   assert.equal(s.log.recorded.length, 0);
+  assert.deepEqual(s.log.results, [{ kind: 'none' }]);
 });

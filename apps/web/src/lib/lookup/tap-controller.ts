@@ -110,7 +110,7 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 				const shifted = d.withLookback(tap, back);
 				if (!shifted) continue;
 				const m = await d.matchText(shifted.text, packs);
-				if (m && (m.length > back || m.nameLength > back)) {
+				if (m && (m.length > back || (m.length === 0 && m.nameLength > back))) {
 					used = shifted;
 					match = m;
 					break;
@@ -122,6 +122,11 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 
 	async function handle(x: number, y: number) {
 		const mine = ++token;
+		let delivered = false;
+		const emit = (r: TapResult) => {
+			delivered = true;
+			opts.onResult(r);
+		};
 		const started = typeof performance !== 'undefined' ? performance.now() : 0;
 		try {
 			const tap = d.textAtPoint(doc, x, y);
@@ -132,13 +137,13 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 			const { packs, outdated } = await d.openPacks();
 			if (mine !== token) return;
 			if (!packs.some((p) => p.meta.kind === 'terms')) {
-				opts.onResult(outdated > 0 ? { kind: 'outdated' } : { kind: 'none' });
+				emit(outdated > 0 ? { kind: 'outdated' } : { kind: 'none' });
 				return;
 			}
 			const { used, match } = await lookup(tap, packs);
 			if (mine !== token) return;
 			if (!match) {
-				opts.onResult({ kind: 'none' });
+				emit({ kind: 'none' });
 				return;
 			}
 			const length = match.length || match.nameLength;
@@ -146,11 +151,11 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 			if (mine !== token) return;
 			const head = primaryHeadword(entry);
 			if (!head) {
-				opts.onResult({ kind: 'none' });
+				emit({ kind: 'none' });
 				return;
 			}
-			const ranges = d.rangesFor(used, length);
-			opts.onResult({ kind: 'entry', entry, rect: unionRect(ranges), ranges });
+			const ranges = d.rangesFor({ ...used, tapIndex: 0 }, length);
+			emit({ kind: 'entry', entry, rect: unionRect(ranges), ranges });
 			recordEntry(entry, head, used);
 			if ((import.meta as any).env?.VITE_DICTIONARY_ACCEPTANCE === '1') {
 				(window as any).__lookupStats = {
@@ -159,7 +164,7 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 				};
 			}
 		} catch {
-			if (mine === token) opts.onResult({ kind: 'none' });
+			if (mine === token && !delivered) opts.onResult({ kind: 'none' });
 		}
 	}
 
@@ -188,6 +193,7 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 	contentEl.addEventListener('pointerdown', onPointerDown as EventListener, true);
 	contentEl.addEventListener('click', onClick as EventListener, { capture: true });
 	return () => {
+		token++;
 		contentEl.removeEventListener('pointerdown', onPointerDown as EventListener, true);
 		contentEl.removeEventListener('click', onClick as EventListener, { capture: true });
 	};
