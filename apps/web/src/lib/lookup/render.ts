@@ -12,9 +12,11 @@ export interface MiniDoc {
 const ALLOWED_TAGS = new Set(
 	'div span ol ul li ruby rt rp table thead tbody tfoot tr td th br details summary'.split(' ')
 );
+// Counts nested arrays as well as elements.
 const MAX_DEPTH = 64;
 
-const NUM = '\\d+(?:\\.\\d+)?';
+// At most 3 integer digits so a pack can't blow up layout.
+const NUM = '\\d{1,3}(?:\\.\\d{1,3})?';
 const STYLE_RULES: [string, string, RegExp][] = [
 	['fontWeight', 'font-weight', /^(?:normal|bold|bolder|lighter|[1-9]00)$/],
 	['fontStyle', 'font-style', /^(?:normal|italic|oblique)$/],
@@ -28,7 +30,7 @@ const STYLE_RULES: [string, string, RegExp][] = [
 	[
 		'listStyleType',
 		'list-style-type',
-		/^(?:none|disc|circle|square|decimal|decimal-leading-zero|lower-alpha|upper-alpha|lower-roman|upper-roman|"[^"\;{}]{1,8}")$/
+		/^(?:none|disc|circle|square|decimal|decimal-leading-zero|lower-alpha|upper-alpha|lower-roman|upper-roman|"[^"\\;{}\u0000-\u001f\u007f]{1,8}")$/
 	],
 	['marginLeft', 'margin-left', new RegExp(`^${NUM}em$`)],
 	['paddingLeft', 'padding-left', new RegExp(`^${NUM}em$`)]

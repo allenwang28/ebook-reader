@@ -137,3 +137,14 @@ test('renderTags splits on ASCII space only and adds notes as title', () => {
   assert.deepEqual(renderTags(null, {}, doc), []);
   assert.deepEqual(renderTags('', {}, doc), []);
 });
+
+test('unsafe quoted listStyleType and oversized numbers are rejected', () => {
+  for (const bad of ['"ab\\"', '"a\nb"', '"\\75rl(x"', '"a;b"', '"a\u0000b"']) {
+    const [n] = render({ tag: 'ul', style: { listStyleType: bad }, content: 'x' });
+    assert.equal(n.attrs.style, undefined, JSON.stringify(bad));
+  }
+  const [m] = render({ tag: 'span', style: { fontSize: '1000em', marginLeft: '9999em' }, content: 'x' });
+  assert.equal(m.attrs.style, undefined);
+  const [k] = render({ tag: 'span', style: { fontSize: '999%', marginLeft: '1.5em' }, content: 'x' });
+  assert.equal(k.attrs.style, 'font-size:999%;margin-left:1.5em');
+});
