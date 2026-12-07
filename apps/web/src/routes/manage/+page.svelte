@@ -271,6 +271,184 @@
     };
   });
 
+  type CloudBook = Extract<LibraryBook, { state: 'fedora' }>;
+
+  $: isBrowserSource = $storageSource$ === StorageKey.BROWSER;
+  // Cloud cards only beside the Browser list, and only once that list has loaded.
+  $: cloudBooks =
+    isBrowserSource && $bookCards$ && !$booksAreLoading$
+      ? mergeLibrary(
+          $bookCards$.map(({ id, title }) => ({ id, title })),
+          fedoraListing
+        ).filter((book): book is CloudBook => book.state === 'fedora')
+      : [];
+
+  const libraryDownloadDeps: LibraryDownloadDeps = {
+    fetch: (input, init) => fetch(input, init),
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (id) => clearTimeout(id),
+    fetchWithIdleTimeout,
+    sha256Hex,
+    DownloadError
+  };
+  /** The one download allowed at a time. */
+  let cloudDownload: { key: string; title: string; fraction: number } | null = null;
+  let interruptedKeys: ReadonlySet<string> = new Set();
+  let libraryToast = '';
+  let libraryToastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showLibraryToast(message: string) {
+    libraryToast = message;
+    clearTimeout(libraryToastTimer);
+    libraryToastTimer = setTimeout(() => (libraryToast = ''), 4000);
+  }
+
+  onDestroy(() => clearTimeout(libraryToastTimer));
+
+  /** This browser's handler with the user's save and merge settings, as ttsu's imports use. */
+  const browserSaveHandler = () =>
+    getStorageHandler(
+      window,
+      StorageKey.BROWSER,
+      '',
+      true,
+      $cacheStorageData$,
+      $replicationSaveBehavior$,
+      $statisticsMergeMode$,
+      $readingGoalsMergeMode$
+    );
+
+  async function onCloudBookClick(book: CloudBook) {
+    if (selectMode) return;
+    // Only a cached list so far: wait for the first refresh, so offline says Needs connection.
+    if (fedoraReachable === null) await refreshFedora();
+    if (cloudDownload) {
+      showLibraryToast(`One book at a time: “${cloudDownload.title}” is still downloading.`);
+      return;
+    }
+    if (fedoraReachable === false) {
+      showLibraryToast(`“${book.title}” needs a connection. Connect to Fedora to download it.`);
+      return;
+    }
+    if (replicationToProgress) {
+      showLibraryToast('Wait for the current import to finish.');
+      return;
+    }
+
+    const { key } = book;
+    cloudDownload = { key, title: book.title, fraction: 0 };
+    interruptedKeys = cloneMutateSet(interruptedKeys, (set) => set.delete(key));
+    const onFraction = (fraction: number) => {
+      if (cloudDownload?.key === key) cloudDownload = { ...cloudDownload, fraction };
+    };
+
+    let id: number;
+    try {
+      if (book.source.kind === 'uploaded') {
+        const parts = await downloadUploaded(book.source.entry, onFraction, libraryDownloadDeps);
+        id = await saveUploadedBook(parts, book.title, browserSaveHandler());
+      } else {
+        const file = await downloadDropped(book.source.entry, onFraction, libraryDownloadDeps);
+        id = await importDroppedBook(file);
+      }
+    } catch (error: any) {
+      cloudDownload = null;
+      if (error instanceof DownloadError) {
+        interruptedKeys = cloneMutateSet(interruptedKeys, (set) => set.add(key));
+      } else {
+        showError('Download failed', error?.message ?? String(error), 'Error(s) occurred during download');
+      }
+      return;
+    }
+
+    onFraction(1);
+    openBook(id);
+    cloudDownload = null;
+  }
+
+  /** ttsu's normal import into this browser, then the same upload as the Upload button. */
+  async function importDroppedBook(file: File) {
+    const imported: { id: number; title: string }[] = [];
+    const error = await importData(
+      document,
+      browserSaveHandler(),
+      [file],
+      new AbortController().signal,
+      undefined,
+      imported
+    ).catch((catchedError) => catchedError.message);
+    const [book] = imported;
+    if (!book) throw new Error(error || `Couldn't import ${file.name}`);
+    // A failed upload is queued and retried later; the book opens either way.
+    await uploadOrQueue(book.title, fedoraUploadDeps).catch(() => undefined);
+    refreshPendingUploads();
+    return book.id;
+  }
+
+  let optionsBook: { id: number; title: string } | null = null;
+  let optionsChecking = false;
+  let optionsWarning = '';
+
+  function openBookOptions(id: number) {
+    const card = $bookCards$.find((c) => c.id === id);
+    if (!card) return;
+    optionsBook = { id, title: card.title };
+    optionsChecking = false;
+    optionsWarning = '';
+  }
+
+  /** Why removing this browser's copy would lose something; '' when Fedora has it all. */
+  async function removalBlocker({ id, title }: { id: number; title: string }) {
+    const listing = await refreshFedora();
+    if (!listing) {
+      return `Can’t reach Fedora right now, so “${title}” can’t be confirmed there. Try again when you’re connected.`;
+    }
+    const [merged] = mergeLibrary([{ id, title }], listing);
+    const remote = merged.state === 'local' ? merged.uploaded : null;
+    if (!remote) {
+      return `“${title}” is only on this device. Removing it would delete the only copy, so upload it first.`;
+    }
+    const bookmark = await (await database.db).get('bookmark', id);
+    if ((bookmark?.lastBookmarkModified ?? 0) > remote.remoteBookmarkModified) {
+      return `“${title}” has reading progress that hasn’t synced to Fedora yet. Open it while connected, then try again.`;
+    }
+    return '';
+  }
+
+  async function removeFromDevice() {
+    const book = optionsBook;
+    if (!book || optionsChecking) return;
+    if (replicationToProgress) {
+      optionsWarning = 'Wait for the current import to finish, then try again.';
+      return;
+    }
+    optionsChecking = true;
+    try {
+      const warning = await removalBlocker(book);
+      if (optionsBook !== book) return;
+      if (warning) {
+        optionsWarning = warning;
+        return;
+      }
+      // Always this browser's copy, whichever storage source is selected.
+      const browserHandler = getStorageHandler(window, StorageKey.BROWSER, '');
+      await browserHandler.getBookList();
+      const { error } = await browserHandler.deleteBookData(
+        [book.title],
+        new AbortController().signal,
+        $keepLocalStatisticsOnDeletion$
+      );
+      if (error) throw new Error(error);
+      optionsBook = null;
+      showLibraryToast(`Removed. “${book.title}” is still on Fedora.`);
+    } catch (error: any) {
+      optionsBook = null;
+      showError('Remove failed', error?.message ?? String(error), 'Error(s) occurred during removal');
+    } finally {
+      optionsChecking = false;
+    }
+  }
+
   function bookmarkToProgress(b: BooksDbBookmarkData | undefined) {
     return b?.progress
       ? {
@@ -934,19 +1112,56 @@
         />
       </label>
     </div>
+    {#if isBrowserSource && fedoraReachable === false}
+      <div
+        class="relative z-[1] mb-3 flex items-center justify-between gap-3 rounded border border-yellow-300 bg-yellow-50 px-3 py-2 text-sm text-yellow-900"
+        role="status"
+        data-testid="fedora-offline"
+      >
+        <span>
+          {fedoraListing
+            ? 'Offline. Showing Fedora’s library from the last time you were connected.'
+            : 'Offline. Can’t reach Fedora to show its library.'}
+        </span>
+        <button
+          type="button"
+          class="shrink-0 rounded border border-current px-3 py-1 font-medium"
+          on:click={reconnectFedora}>Retry</button
+        >
+      </div>
+    {/if}
   {/if}
   {#if managerTab === 'dictionaries'}
     <DictionaryTab transfers={dictionaryTransfers} savedVersion={dictionariesSavedVersion} />
-  {:else if !$bookCards$ || $booksAreLoading$}
-    Loading...
-  {:else if $bookCards$.length}
+  {:else if !$bookCards$ || $booksAreLoading$ || (isBrowserSource && !$bookCards$.length && !fedoraListSettled)}
+    <div data-testid="books-loading">Loading...</div>
+  {:else if $bookCards$.length || cloudBooks.length}
     <BookCardList
       currentBookId={$currentBookId$}
       {selectedBookIds}
       bookCards={$bookCards$}
+      showOptions={isBrowserSource}
+      pendingTitles={pendingUploadTitles}
       on:bookClick={(ev) => onBookClick(ev.detail.id)}
       on:removeBookClick={(ev) => removeBooks([ev.detail.id])}
-    />
+      on:optionsClick={(ev) => openBookOptions(ev.detail.id)}
+    >
+      {#each cloudBooks as book (book.key)}
+        <CloudCard
+          {book}
+          state={cloudDownload?.key === book.key
+            ? 'downloading'
+            : fedoraReachable === false
+              ? 'needs-connection'
+              : 'fedora'}
+          fraction={cloudDownload?.key === book.key ? cloudDownload.fraction : 0}
+          interrupted={interruptedKeys.has(book.key)}
+          reachable={fedoraReachable === true}
+          dimmed={selectMode}
+          on:click={() => onCloudBookClick(book)}
+        />
+      {/each}
+    </BookCardList>
   {:else}
     <div class="flex justify-center pt-44 text-gray-400 text-opacity-40">
       <div class="flex w-3/6 justify-center xl:w-3/12">
@@ -964,3 +1179,22 @@
     </label>
   {/if}
 </div>
+
+{#if optionsBook}
+  <BookOptions
+    title={optionsBook.title}
+    checking={optionsChecking}
+    warning={optionsWarning}
+    on:remove={removeFromDevice}
+    on:close={() => (optionsBook = null)}
+  />
+{/if}
+{#if libraryToast}
+  <div
+    class="fixed inset-x-4 bottom-4 z-40 rounded-md bg-gray-800 px-3 py-2.5 text-sm text-white shadow-lg"
+    role="status"
+    data-testid="library-toast"
+  >
+    {libraryToast}
+  </div>
+{/if}

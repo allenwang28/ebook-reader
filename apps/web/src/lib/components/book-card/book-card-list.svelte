@@ -10,12 +10,18 @@
   export let bookCards: BookCardProps[] = [];
   export let currentBookId: number | undefined;
   export let selectedBookIds: ReadonlySet<number>;
+  /** ttsu-host: Browser source only: touch options button and the pending-upload badge. */
+  export let showOptions = false;
+  export let pendingTitles: ReadonlySet<string> = new Set();
 
   const dispatch = createEventDispatcher<{
     bookClick: {
       id: number;
     };
     removeBookClick: {
+      id: number;
+    };
+    optionsClick: {
       id: number;
     };
   }>();
@@ -31,11 +37,17 @@
   }
 </script>
 
-<div class="grid grid-cols-3 justify-between gap-5 pb-4 md:grid-cols-4 lg:grid-cols-5">
+<div
+  class="grid grid-cols-3 justify-between gap-5 pb-4 md:grid-cols-4 lg:grid-cols-5"
+  data-testid="book-grid"
+>
   {#each bookCards as bookCard (bookCard.id)}
     <div
       role="banner"
       class="relative"
+      data-card="local"
+      data-title={bookCard.title}
+      data-id={bookCard.id}
       class:opacity-60={bookCard.isPlaceholder}
       on:mouseenter={() => (hoveringBookId = bookCard.id)}
       on:mouseleave={() => (hoveringBookId = undefined)}
@@ -97,6 +109,20 @@
           </svg>
         </div>
       {/if}
+      {#if showOptions}
+        <div class="flex min-h-8 items-center justify-between gap-1 text-xs">
+          <span class="min-w-0 leading-tight opacity-70">
+            {pendingTitles.has(bookCard.title) ? 'Waiting to upload' : ''}
+          </span>
+          <button
+            type="button"
+            class="-mr-1 h-8 w-10 shrink-0 text-lg leading-none opacity-70"
+            aria-label="Options for {bookCard.title}"
+            on:click={() => dispatch('optionsClick', { id: bookCard.id })}>⋯</button
+          >
+        </div>
+      {/if}
     </div>
   {/each}
+  <slot />
 </div>
