@@ -47,7 +47,7 @@ const headword = (over = {}) => ({
 
 function setup(over = {}) {
   const el = fakeEl();
-  const log = { results: [], blanks: 0, recorded: [], flushes: 0, matchCalls: [], lookbacks: [] };
+  const log = { results: [], blanks: 0, recorded: [], flushes: 0, seen: [], matchCalls: [], lookbacks: [] };
   const state = { enabled: true, overlay: false };
   const deps = {
     openPacks: async () => ({ packs: [termPack], outdated: 0 }),
@@ -59,6 +59,7 @@ function setup(over = {}) {
     sentenceAround: () => 'SENTENCE',
     recordLookup: async (e) => void log.recorded.push(e),
     flushLookups: async () => void log.flushes++,
+    recordSeen: async (heads, ctx) => void log.seen.push({ heads, ctx }),
     ...over
   };
   const detach = attachTapLookup(el, {
@@ -438,4 +439,68 @@ test('errors never escape', async () => {
   await tick();
   assert.equal(s.log.recorded.length, 0);
   assert.deepEqual(s.log.results, [{ kind: 'none' }]);
+});
+
+test('entry result carries context', async () => {
+  let sentenceCalls = 0;
+  const s = setup({
+    sentenceAround: () => {
+      sentenceCalls++;
+      return '昨日はリンゴを食べた。';
+    }
+  });
+  down(s.el);
+  click(s.el);
+  await tick();
+  assert.equal(s.log.results.length, 1);
+  assert.equal(s.log.results[0].kind, 'entry');
+  assert.deepEqual(s.log.results[0].context, {
+    book: 'BOOK',
+    sentence: '昨日はリンゴを食べた。',
+    surface: '食べた'
+  });
+  assert.equal(s.log.recorded.length, 1);
+  assert.equal(s.log.recorded[0].sentence, s.log.results[0].context.sentence);
+  assert.equal(s.log.recorded[0].book, s.log.results[0].context.book);
+  assert.equal(s.log.recorded[0].surface, s.log.results[0].context.surface);
+  assert.equal(sentenceCalls, 1);
+});
+
+test('seen recorded once per tap with all headwords', async () => {
+  const h1 = headword({ expression: '成る', reading: 'なる' });
+  const h2 = headword({ expression: '綯う', reading: 'なう' });
+  const s = setup({
+    buildEntry: async () => ({ surface: 'なって', headwords: [h1, h2], names: [], kanji: [] })
+  });
+  down(s.el);
+  click(s.el);
+  await tick();
+  assert.equal(s.log.seen.length, 1);
+  assert.deepEqual(s.log.seen[0].heads, [h1, h2]);
+  assert.deepEqual(s.log.seen[0].ctx, s.log.results[0].context);
+
+  const none = setup({ matchText: async () => null, withLookback: () => null });
+  down(none.el);
+  click(none.el);
+  await tick();
+  assert.deepEqual(none.log.results, [{ kind: 'none' }]);
+  assert.equal(none.log.seen.length, 0);
+});
+
+test('seen failure does not affect the sheet', async () => {
+  let called = 0;
+  const s = setup({
+    recordSeen: async () => {
+      called++;
+      throw new Error('idb failed');
+    }
+  });
+  down(s.el);
+  click(s.el);
+  await tick();
+  assert.equal(called, 1);
+  assert.equal(s.log.results.length, 1);
+  assert.equal(s.log.results[0].kind, 'entry');
+  assert.equal(s.log.results[0].entry.surface, '食べた');
+  assert.equal(s.log.recorded.length, 1);
 });

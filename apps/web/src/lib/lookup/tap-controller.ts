@@ -5,12 +5,14 @@ import { matchText } from './match.ts';
 import type { Match } from './match.ts';
 import { openPacks } from './pack.ts';
 import { flushLookups, recordLookup } from './record.ts';
+import { recordSeen } from './saves.ts';
+import type { SaveContext } from './saves.ts';
 import { rangesFor, textAtPoint, withLookback } from './scan.ts';
 import type { TapText } from './scan.ts';
 import { sentenceAround } from './sentence.ts';
 
 export type TapResult =
-	| { kind: 'entry'; entry: Entry; rect: DOMRect; ranges: Range[] }
+	| { kind: 'entry'; entry: Entry; rect: DOMRect; ranges: Range[]; context: SaveContext }
 	| { kind: 'none' }
 	| { kind: 'outdated' }
 	| { kind: 'nodict' };
@@ -25,6 +27,7 @@ interface Deps {
 	sentenceAround: typeof sentenceAround;
 	recordLookup: typeof recordLookup;
 	flushLookups: typeof flushLookups;
+	recordSeen: typeof recordSeen;
 }
 
 export interface TapLookupOptions {
@@ -79,6 +82,7 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 		sentenceAround,
 		recordLookup,
 		flushLookups,
+		recordSeen,
 		...opts.deps
 	};
 	const doc = contentEl.ownerDocument;
@@ -157,8 +161,15 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 				return;
 			}
 			const ranges = d.rangesFor({ ...used, tapIndex: 0 }, length);
-			emit({ kind: 'entry', entry, rect: unionRect(ranges), ranges });
-			recordEntry(entry, head, used);
+			const at = nodeAt(used, used.tapIndex);
+			const context: SaveContext = {
+				book: opts.bookTitle(),
+				sentence: at ? d.sentenceAround(used.block, at.node, at.offset) : '',
+				surface: entry.surface
+			};
+			emit({ kind: 'entry', entry, rect: unionRect(ranges), ranges, context });
+			recordEntry(head, context);
+			void d.recordSeen(entry.headwords, context).catch(() => undefined);
 			if ((import.meta as any).env?.VITE_DICTIONARY_ACCEPTANCE === '1') {
 				(window as any).__lookupStats = {
 					shardReads: packs.reduce((n, p) => n + (p.stats?.shardReads ?? 0), 0),
@@ -170,14 +181,12 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 		}
 	}
 
-	function recordEntry(entry: Entry, head: NonNullable<ReturnType<typeof primaryHeadword>>, used: TapText) {
-		const at = nodeAt(used, used.tapIndex);
-		const sentence = at ? d.sentenceAround(used.block, at.node, at.offset) : '';
+	function recordEntry(head: NonNullable<ReturnType<typeof primaryHeadword>>, context: SaveContext) {
 		void d
 			.recordLookup({
-				book: opts.bookTitle(),
-				sentence,
-				surface: entry.surface,
+				book: context.book,
+				sentence: context.sentence,
+				surface: context.surface,
 				expression: head.expression,
 				reading: head.reading,
 				reasons: head.reasons,
