@@ -798,3 +798,147 @@ test('startSaveSyncTriggers runs startup, online, and throttled visible syncs', 
 		globalThis.document = origDocument;
 	}
 });
+
+test('syncSaves recovers when IDB handle was closed before sync', async () => {
+	const A = makeHead('復帰', 'ふっき');
+	await toggleSave(A, ctx());
+	_closeDbForTests();
+
+	const calls = [];
+	const fake = async (url, init = {}) => {
+		const method = init.method ?? 'GET';
+		calls.push({ url, method, body: init.body });
+		if (method === 'GET') {
+			return new Response(
+				JSON.stringify({
+					saved: [
+						{ expression: '復帰', reading: 'ふっき', at: '2026-12-07T00:00:00.000Z' },
+						{ expression: '追加', reading: 'ついか', at: '2026-12-07T00:00:01.000Z' }
+					]
+				}),
+				{ status: 200 }
+			);
+		}
+		return new Response('{}', { status: 200 });
+	};
+
+	await syncSaves({ catchUp: true, fetch: fake });
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		['POST', 'GET']
+	);
+	const posted = calls[0].body
+		.split('\n')
+		.filter(Boolean)
+		.map((l) => JSON.parse(l));
+	assert.equal(posted.length, 1);
+	assert.equal(posted[0].expression, '復帰');
+	assert.equal((await readStores()).outbox.length, 0);
+	assert.equal(get(savedWords).has(saveKey('復帰', 'ふっき')), true);
+	assert.equal(get(savedWords).has(saveKey('追加', 'ついか')), true);
+});
+
+test('syncSaves deletes acked lines without double send if IDB closes during POST', async () => {
+	const A = makeHead('送信', 'そうしん');
+	await toggleSave(A, ctx());
+
+	const posts = [];
+	const fake = async (_url, init = {}) => {
+		posts.push(
+			init.body
+				.split('\n')
+				.filter(Boolean)
+				.map((l) => JSON.parse(l).expression)
+		);
+		if (posts.length === 1) _closeDbForTests();
+		return new Response('{}', { status: 200 });
+	};
+
+	await syncSaves({ fetch: fake });
+	assert.deepEqual(posts, [['送信']]);
+	assert.equal((await readStores()).outbox.length, 0);
+
+	// Next sync must not re-send already acked lines.
+	await syncSaves({ fetch: fake });
+	assert.deepEqual(posts, [['送信']]);
+});
+
+test('syncSaves sends toggle made during POST after IDB closes mid-flight', async () => {
+	const A = makeHead('最初', 'さいしょ');
+	const B = makeHead('途中', 'とちゅう');
+	await toggleSave(A, ctx());
+
+	const posts = [];
+	const fake = async (_url, init = {}) => {
+		const exprs = init.body
+			.split('\n')
+			.filter(Boolean)
+			.map((l) => JSON.parse(l).expression);
+		posts.push(exprs);
+		if (posts.length === 1) {
+			_closeDbForTests();
+			// Opens a fresh IDB handle and queues a re-run while the first POST is in flight.
+			assert.equal(await toggleSave(B, ctx()), true);
+		}
+		return new Response('{}', { status: 200 });
+	};
+	_setDefaultFetchForTests(fake);
+	_setAutoSyncForTests(true);
+
+	await syncSaves();
+	assert.deepEqual(posts, [['最初'], ['途中']]);
+	const { outbox, saved } = await readStores();
+	assert.equal(outbox.length, 0);
+	assert.deepEqual(
+		saved.map((r) => r.key).sort(),
+		[saveKey('最初', 'さいしょ'), saveKey('途中', 'とちゅう')].sort()
+	);
+
+	// Next sync must not double-send either word.
+	await syncSaves();
+	assert.deepEqual(posts, [['最初'], ['途中']]);
+});
+
+test('syncSaves bail-out preserves queued catchUp for next trigger', async () => {
+	const A = makeHead('保留', 'ほりゅう');
+	await toggleSave(A, ctx());
+	_closeDbForTests();
+
+	const restore = stubOpenFail();
+	try {
+		const p1 = syncSaves();
+		const p2 = syncSaves({ catchUp: true });
+		assert.equal(p2, p1);
+		await p1;
+	} finally {
+		restore();
+	}
+
+	const calls = [];
+	const fake = async (_url, init = {}) => {
+		const method = init.method ?? 'GET';
+		calls.push(method);
+		if (method === 'GET') {
+			return new Response(
+				JSON.stringify({
+					saved: [
+						{ expression: '保留', reading: 'ほりゅう', at: '2026-12-07T00:00:00.000Z' },
+						{ expression: '回復', reading: 'かいふく', at: '2026-12-07T00:00:01.000Z' }
+					]
+				}),
+				{ status: 200 }
+			);
+		}
+		return new Response('{}', { status: 200 });
+	};
+
+	// Even a flush-only trigger honours the preserved catchUp from the bailed-out run.
+	await syncSaves({ fetch: fake });
+	assert.deepEqual(calls, ['POST', 'GET']);
+	assert.equal((await readStores()).outbox.length, 0);
+	assert.equal(get(savedWords).has(saveKey('回復', 'かいふく')), true);
+
+	// Preserved catchUp was consumed and does not repeat on a later flush-only trigger.
+	await syncSaves({ fetch: fake });
+	assert.deepEqual(calls, ['POST', 'GET']);
+});

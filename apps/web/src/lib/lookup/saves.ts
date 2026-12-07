@@ -79,7 +79,8 @@ let persistRequested = false;
 let autoSync = true;
 const keyQueues = new Map<string, Promise<void>>();
 
-function resetDbHandle(): void {
+function resetDbHandle(stale?: IDBPDatabase): void {
+	if (stale !== undefined && currentDb !== stale) return;
 	const d = currentDb;
 	dbPromise = undefined;
 	currentDb = undefined;
@@ -88,7 +89,7 @@ function resetDbHandle(): void {
 
 function db(): Promise<IDBPDatabase> {
 	if (!dbPromise) {
-		const p = openDB(DB_NAME, 1, {
+		const p: Promise<IDBPDatabase> = openDB(DB_NAME, 1, {
 			upgrade(d) {
 				const outbox = d.createObjectStore(OUTBOX_STORE, { autoIncrement: true });
 				outbox.createIndex('op', 'op');
@@ -96,11 +97,11 @@ function db(): Promise<IDBPDatabase> {
 			},
 			blocking(_cur, _blocked, event) {
 				(event.target as IDBDatabase | null)?.close();
-				resetDbHandle();
+				if (dbPromise === p) resetDbHandle();
 			},
 			terminated() {
 				// iOS Safari may drop the connection; reopen on next use.
-				resetDbHandle();
+				if (dbPromise === p) resetDbHandle();
 			}
 		}).then(
 			(d) => {
@@ -231,22 +232,27 @@ async function fetchWithTimeout<T>(
 
 /** Sends one NDJSON batch (oldest first); returns 'more', 'empty', or 'failed'. */
 async function sendBatch(doFetch: typeof fetch, timeoutMs: number): Promise<BatchResult> {
-	const d = await db();
+	const readDb = await db();
 	const keys: IDBValidKey[] = [];
 	const lines: string[] = [];
 	let bytes = 0;
-	const tx = d.transaction(OUTBOX_STORE, 'readonly');
-	let cursor = await tx.objectStore(OUTBOX_STORE).openCursor();
-	while (cursor && keys.length < BATCH_LINES) {
-		const line = JSON.stringify(cursor.value) + '\n';
-		const size = encoder.encode(line).length;
-		if (keys.length > 0 && bytes + size > BATCH_BYTES) break;
-		keys.push(cursor.key);
-		lines.push(line);
-		bytes += size;
-		cursor = await cursor.continue();
+	try {
+		const tx = readDb.transaction(OUTBOX_STORE, 'readonly');
+		let cursor = await tx.objectStore(OUTBOX_STORE).openCursor();
+		while (cursor && keys.length < BATCH_LINES) {
+			const line = JSON.stringify(cursor.value) + '\n';
+			const size = encoder.encode(line).length;
+			if (keys.length > 0 && bytes + size > BATCH_BYTES) break;
+			keys.push(cursor.key);
+			lines.push(line);
+			bytes += size;
+			cursor = await cursor.continue();
+		}
+		await tx.done;
+	} catch (err) {
+		resetDbHandle(readDb);
+		throw err;
 	}
-	await tx.done;
 	if (keys.length === 0) return 'empty';
 
 	try {
@@ -264,9 +270,20 @@ async function sendBatch(doFetch: typeof fetch, timeoutMs: number): Promise<Batc
 		return 'failed';
 	}
 
-	const del = d.transaction(OUTBOX_STORE, 'readwrite');
-	for (const key of keys) del.store.delete(key);
-	await del.done;
+	// Open the delete transaction on a fresh handle (the pre-POST handle may have been
+	// closed or replaced while the request was in flight) and retry once if stale.
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const delDb = await db();
+		try {
+			const del = delDb.transaction(OUTBOX_STORE, 'readwrite');
+			for (const key of keys) del.store.delete(key);
+			await del.done;
+			return 'more';
+		} catch (err) {
+			resetDbHandle(delDb);
+			if (attempt === 1) throw err;
+		}
+	}
 	return 'more';
 }
 
@@ -289,47 +306,52 @@ function parseSavedResponse(body: unknown): SavedWord[] | null {
 /** Rebuilds `saved` in one transaction: clear, put server set, replay outbox save/unsave in order. */
 export async function rebuildSaved(server: SavedWord[]): Promise<void> {
 	const d = await db();
-	const tx = d.transaction([OUTBOX_STORE, SAVED_STORE], 'readwrite');
-	const outbox = tx.objectStore(OUTBOX_STORE);
-	const saved = tx.objectStore(SAVED_STORE);
+	try {
+		const tx = d.transaction([OUTBOX_STORE, SAVED_STORE], 'readwrite');
+		const outbox = tx.objectStore(OUTBOX_STORE);
+		const saved = tx.objectStore(SAVED_STORE);
 
-	const next = new Map<string, SavedWord>();
-	await saved.clear();
-	for (const item of server) {
-		const word: SavedWord = {
-			expression: item.expression,
-			reading: item.reading,
-			at: item.at
-		};
-		const key = saveKey(word.expression, word.reading);
-		await saved.put({ key, ...word });
-		next.set(key, word);
-	}
-
-	let cursor = await outbox.openCursor();
-	while (cursor) {
-		const line = cursor.value as SaveLine;
-		if (line.op === 'save') {
+		const next = new Map<string, SavedWord>();
+		await saved.clear();
+		for (const item of server) {
 			const word: SavedWord = {
-				expression: line.expression,
-				reading: line.reading,
-				at: line.at
+				expression: item.expression,
+				reading: item.reading,
+				at: item.at
 			};
 			const key = saveKey(word.expression, word.reading);
 			await saved.put({ key, ...word });
 			next.set(key, word);
-		} else if (line.op === 'unsave') {
-			const key = saveKey(line.expression, line.reading);
-			await saved.delete(key);
-			next.delete(key);
 		}
-		cursor = await cursor.continue();
-	}
 
-	await tx.done;
-	savedVersion++;
-	savedMap = next;
-	savedStore.set(new Map(savedMap));
+		let cursor = await outbox.openCursor();
+		while (cursor) {
+			const line = cursor.value as SaveLine;
+			if (line.op === 'save') {
+				const word: SavedWord = {
+					expression: line.expression,
+					reading: line.reading,
+					at: line.at
+				};
+				const key = saveKey(word.expression, word.reading);
+				await saved.put({ key, ...word });
+				next.set(key, word);
+			} else if (line.op === 'unsave') {
+				const key = saveKey(line.expression, line.reading);
+				await saved.delete(key);
+				next.delete(key);
+			}
+			cursor = await cursor.continue();
+		}
+
+		await tx.done;
+		savedVersion++;
+		savedMap = next;
+		savedStore.set(new Map(savedMap));
+	} catch (err) {
+		resetDbHandle(d);
+		throw err;
+	}
 }
 
 function isCatchUpDue(catchUp: CatchUp, now: () => number): boolean {
@@ -365,7 +387,12 @@ async function runCatchUp(
 	lastCatchUpAt = now();
 }
 
-/** Single-flight sync loop: flushes outbox to Fedora, then optionally catches up from GET /api/saves. */
+/**
+ * Single-flight sync loop: flushes outbox to Fedora, then optionally catches up from GET /api/saves.
+ * On a DB error (e.g. an idle handle closed by iOS Safari without `terminated`), retries the current
+ * iteration once on a fresh handle. If the retry also fails, bails out while preserving any
+ * unfulfilled `catchUp` in `pendingCatchUp` so the next `syncSaves` trigger honours it.
+ */
 export function syncSaves(opts: SyncSavesOpts = {}): Promise<void> {
 	if (syncRunning) {
 		runAgain = true;
@@ -377,11 +404,12 @@ export function syncSaves(opts: SyncSavesOpts = {}): Promise<void> {
 	}
 
 	syncRunning = (async () => {
+		let catchUp: CatchUp = mergeCatchUp(pendingCatchUp, opts.catchUp ?? false);
+		let doFetch = resolveFetch(opts.fetch);
+		let timeoutMs = opts.timeoutMs ?? SYNC_TIMEOUT_MS;
+		let now = opts.now ?? Date.now;
+		let dbRetried = false;
 		try {
-			let catchUp: CatchUp = opts.catchUp ?? false;
-			let doFetch = resolveFetch(opts.fetch);
-			let timeoutMs = opts.timeoutMs ?? SYNC_TIMEOUT_MS;
-			let now = opts.now ?? Date.now;
 			for (;;) {
 				runAgain = false;
 				pendingCatchUp = false;
@@ -389,13 +417,27 @@ export function syncSaves(opts: SyncSavesOpts = {}): Promise<void> {
 				pendingTimeoutMs = undefined;
 				pendingNow = undefined;
 
-				let status: BatchResult;
-				do {
-					status = await sendBatch(doFetch, timeoutMs);
-				} while (status === 'more');
+				try {
+					let status: BatchResult;
+					do {
+						status = await sendBatch(doFetch, timeoutMs);
+					} while (status === 'more');
 
-				if (status === 'empty' && isCatchUpDue(catchUp, now)) {
-					await runCatchUp(doFetch, timeoutMs, now);
+					if (status === 'empty' && isCatchUpDue(catchUp, now)) {
+						await runCatchUp(doFetch, timeoutMs, now);
+					}
+					dbRetried = false;
+				} catch {
+					if (!dbRetried) {
+						dbRetried = true;
+						catchUp = mergeCatchUp(catchUp, pendingCatchUp);
+						if (pendingFetch) doFetch = pendingFetch;
+						if (pendingTimeoutMs !== undefined) timeoutMs = pendingTimeoutMs;
+						if (pendingNow) now = pendingNow;
+						continue;
+					}
+					pendingCatchUp = mergeCatchUp(catchUp, pendingCatchUp);
+					break;
 				}
 
 				if (!runAgain) break;
@@ -404,12 +446,9 @@ export function syncSaves(opts: SyncSavesOpts = {}): Promise<void> {
 				if (pendingTimeoutMs !== undefined) timeoutMs = pendingTimeoutMs;
 				if (pendingNow) now = pendingNow;
 			}
-		} catch {
-			resetDbHandle(); // never throws
 		} finally {
 			syncRunning = undefined;
 			runAgain = false;
-			pendingCatchUp = false;
 			pendingFetch = undefined;
 			pendingTimeoutMs = undefined;
 			pendingNow = undefined;
@@ -437,8 +476,9 @@ export function startSaveSyncTriggers(): () => void {
 export function loadSaved(): Promise<void> {
 	if (loadPromise) return loadPromise;
 	const version = savedVersion;
+	let d: IDBPDatabase | undefined;
 	const p = (async () => {
-		const d = await db();
+		d = await db();
 		const rows = (await d.getAll(SAVED_STORE)) as (SavedWord & { key: string })[];
 		if (savedVersion !== version) return;
 		const next = new Map<string, SavedWord>();
@@ -449,7 +489,7 @@ export function loadSaved(): Promise<void> {
 		savedStore.set(new Map(savedMap));
 	})().catch((err) => {
 		if (loadPromise === p) loadPromise = undefined;
-		resetDbHandle();
+		if (d) resetDbHandle(d);
 		throw err;
 	});
 	loadPromise = p;
@@ -462,48 +502,53 @@ async function commitToggle(
 	ctx: SaveContext
 ): Promise<{ saved: boolean; word?: SavedWord }> {
 	const d = await db();
-	const tx = d.transaction([OUTBOX_STORE, SAVED_STORE], 'readwrite');
-	const outbox = tx.objectStore(OUTBOX_STORE);
-	const saved = tx.objectStore(SAVED_STORE);
-	const existing = await saved.get(key);
-	const at = new Date().toISOString();
+	try {
+		const tx = d.transaction([OUTBOX_STORE, SAVED_STORE], 'readwrite');
+		const outbox = tx.objectStore(OUTBOX_STORE);
+		const saved = tx.objectStore(SAVED_STORE);
+		const existing = await saved.get(key);
+		const at = new Date().toISOString();
 
-	if (!existing) {
+		if (!existing) {
+			const line = fitSaveLine({
+				id: crypto.randomUUID(),
+				at,
+				op: 'save',
+				expression: h.expression,
+				reading: h.reading,
+				surface: ctx.surface,
+				sentence: ctx.sentence,
+				book: ctx.book,
+				dictionaries: h.blocks.map((b) => ({
+					id: b.packId,
+					revision: b.revision,
+					sequence: b.records[0]?.[6] ?? null
+				})),
+				gloss: glossFor(h),
+				frequency: h.frequency?.value ?? null
+			});
+			const word: SavedWord = { expression: h.expression, reading: h.reading, at };
+			await saved.put({ key, ...word });
+			await outbox.add(line);
+			await tx.done;
+			return { saved: true, word };
+		}
+
 		const line = fitSaveLine({
 			id: crypto.randomUUID(),
 			at,
-			op: 'save',
+			op: 'unsave',
 			expression: h.expression,
-			reading: h.reading,
-			surface: ctx.surface,
-			sentence: ctx.sentence,
-			book: ctx.book,
-			dictionaries: h.blocks.map((b) => ({
-				id: b.packId,
-				revision: b.revision,
-				sequence: b.records[0]?.[6] ?? null
-			})),
-			gloss: glossFor(h),
-			frequency: h.frequency?.value ?? null
+			reading: h.reading
 		});
-		const word: SavedWord = { expression: h.expression, reading: h.reading, at };
-		await saved.put({ key, ...word });
+		await saved.delete(key);
 		await outbox.add(line);
 		await tx.done;
-		return { saved: true, word };
+		return { saved: false };
+	} catch (err) {
+		resetDbHandle(d);
+		throw err;
 	}
-
-	const line = fitSaveLine({
-		id: crypto.randomUUID(),
-		at,
-		op: 'unsave',
-		expression: h.expression,
-		reading: h.reading
-	});
-	await saved.delete(key);
-	await outbox.add(line);
-	await tx.done;
-	return { saved: false };
 }
 
 async function runToggle(h: Headword, key: string, ctx: SaveContext): Promise<boolean> {
@@ -519,7 +564,7 @@ async function runToggle(h: Headword, key: string, ctx: SaveContext): Promise<bo
 			outcome = await commitToggle(h, key, ctx);
 			break;
 		} catch {
-			resetDbHandle();
+			// commitToggle (or db()) already reset its own stale handle.
 		}
 	}
 	if (!outcome) return savedMap.has(key);
@@ -557,21 +602,26 @@ export function toggleSave(h: Headword, ctx: SaveContext): Promise<boolean> {
 
 async function commitSeen(lines: SaveLine[]): Promise<void> {
 	const d = await db();
-	const tx = d.transaction(OUTBOX_STORE, 'readwrite');
-	const store = tx.objectStore(OUTBOX_STORE);
-	for (const line of lines) {
-		await store.add(line);
-	}
-	const opIndex = store.index('op');
-	let excess = (await opIndex.count('seen')) - SEEN_CAP;
-	if (excess > 0) {
-		let cursor = await opIndex.openCursor('seen');
-		while (cursor && excess-- > 0) {
-			await cursor.delete();
-			cursor = await cursor.continue();
+	try {
+		const tx = d.transaction(OUTBOX_STORE, 'readwrite');
+		const store = tx.objectStore(OUTBOX_STORE);
+		for (const line of lines) {
+			await store.add(line);
 		}
+		const opIndex = store.index('op');
+		let excess = (await opIndex.count('seen')) - SEEN_CAP;
+		if (excess > 0) {
+			let cursor = await opIndex.openCursor('seen');
+			while (cursor && excess-- > 0) {
+				await cursor.delete();
+				cursor = await cursor.continue();
+			}
+		}
+		await tx.done;
+	} catch (err) {
+		resetDbHandle(d);
+		throw err;
 	}
-	await tx.done;
 }
 
 /** Records a `seen` line for each currently saved headword in `heads`. */
@@ -604,7 +654,7 @@ export async function recordSeen(heads: Headword[], ctx: SaveContext): Promise<v
 			triggerSync();
 			return;
 		} catch {
-			resetDbHandle();
+			// commitSeen (or db()) already reset its own stale handle.
 		}
 	}
 }
@@ -623,6 +673,11 @@ export function _closeDbForTests(): void {
 
 export async function _resetForTests(): Promise<void> {
 	if (syncRunning) await syncRunning;
+	runAgain = false;
+	pendingCatchUp = false;
+	pendingFetch = undefined;
+	pendingTimeoutMs = undefined;
+	pendingNow = undefined;
 	loadPromise = undefined;
 	lastCatchUpAt = undefined;
 	defaultFetch = undefined;
