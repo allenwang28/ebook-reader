@@ -595,24 +595,41 @@
 
   const lookupDialogs$ = dialogManager.dialogs$;
 
-  $: lookupOverlayOpen =
-    showHeader ||
-    $tocIsOpen$ ||
-    $isTrackerMenuOpen$ ||
-    $lookupDialogs$.length > 0 ||
-    isSelectingCustomReadingPoint ||
-    showCustomReadingPoint ||
-    showReaderImageGallery;
+  function isLookupOverlayOpen() {
+    return (
+      showHeader ||
+      $tocIsOpen$ ||
+      $isTrackerMenuOpen$ ||
+      dialogManager.dialogs$.getValue().length > 0 ||
+      isSelectingCustomReadingPoint ||
+      showCustomReadingPoint ||
+      showReaderImageGallery
+    );
+  }
 
-  $: if (lookupResult && (lookupOverlayOpen || !$tapToLookup$)) {
-    closeLookupSheet();
+  // The arguments only tell Svelte which state to re-run on; the check reads current values.
+  $: closeLookupSheetIfBlocked(
+    lookupResult,
+    showHeader,
+    $tocIsOpen$,
+    $isTrackerMenuOpen$,
+    $lookupDialogs$,
+    isSelectingCustomReadingPoint,
+    showCustomReadingPoint,
+    showReaderImageGallery,
+    $tapToLookup$
+  );
+
+  function closeLookupSheetIfBlocked(..._deps: unknown[]) {
+    if (lookupResult && (isLookupOverlayOpen() || !$tapToLookup$)) closeLookupSheet();
   }
 
   onMount(() => {
     void openPacks().catch(() => undefined);
     void flushLookups();
     stopLookupFlushTriggers = startLookupFlushTriggers();
-    window.addEventListener('click', onLookupOutsideClick);
+    // Capture phase: close (and resume the tracker) before any element handler runs or stops it.
+    window.addEventListener('click', onLookupOutsideClick, true);
     window.addEventListener('scroll', onLookupScroll, { passive: true });
   });
 
@@ -620,7 +637,7 @@
     detachTapLookup?.();
     stopLookupFlushTriggers?.();
     if (browser) {
-      window.removeEventListener('click', onLookupOutsideClick);
+      window.removeEventListener('click', onLookupOutsideClick, true);
       window.removeEventListener('scroll', onLookupScroll);
     }
     lookupSeq += 1;
@@ -631,14 +648,7 @@
     detachTapLookup?.();
     detachTapLookup = attachTapLookup(contentEl, {
       enabled: () => $tapToLookup$,
-      overlayOpen: () =>
-        showHeader ||
-        $tocIsOpen$ ||
-        $isTrackerMenuOpen$ ||
-        dialogManager.dialogs$.getValue().length > 0 ||
-        isSelectingCustomReadingPoint ||
-        showCustomReadingPoint ||
-        showReaderImageGallery,
+      overlayOpen: isLookupOverlayOpen,
       bookTitle: () => $rawBookData$?.title ?? '',
       onResult: onLookupResult,
       onBlank: closeLookupSheet
@@ -664,8 +674,8 @@
   }
 
   function showLookupSheet(r: TapResult) {
+    sheetScrollStart = { x: window.scrollX, y: window.scrollY };
     if (!lookupResult) {
-      sheetScrollStart = { x: window.scrollX, y: window.scrollY };
       if ($statisticsEnabled$ && !$isTrackerPaused$) {
         sheetPausedTracker = true;
         isTrackerPaused$.next(true);

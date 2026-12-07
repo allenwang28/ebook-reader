@@ -119,11 +119,25 @@
     fraction = Math.abs(fraction - PEEK) <= Math.abs(fraction - FULL) ? PEEK : FULL;
   }
 
+  function onHandleCancel() {
+    if (drag?.moved) fraction = drag.startFraction;
+    drag = undefined;
+    dragging = false;
+  }
+
   function onKeydown(e: KeyboardEvent) {
-    if (result && e.key === 'Escape') {
-      e.stopPropagation();
-      close();
-    }
+    if (result && e.key === 'Escape') close();
+  }
+
+  const PACK_LABELS: Record<string, string> = {
+    'jitendex-en': 'Jitendex',
+    'reikai-ja': '小学館例解学習国語',
+    'jmdict-en': 'JMdict',
+    'jmnedict-en': 'JMnedict'
+  };
+
+  function packLabel(block: { packId: string; title: string }): string {
+    return Object.hasOwn(PACK_LABELS, block.packId) ? PACK_LABELS[block.packId] : block.title;
   }
 
   /** Appends DOM nodes built by render.ts (never via innerHTML). */
@@ -194,7 +208,7 @@
       on:pointerdown={onHandleDown}
       on:pointermove={onHandleMove}
       on:pointerup={onHandleUp}
-      on:pointercancel={onHandleUp}
+      on:pointercancel={onHandleCancel}
     >
       <div class="lookup-sheet__grab" />
       <button type="button" class="lookup-sheet__close" aria-label="Close" on:click={close}>
@@ -207,8 +221,7 @@
       {:else if result.kind === 'outdated'}
         <p class="lookup-sheet__message">{OUTDATED}</p>
       {:else}
-        {#each result.entry.headwords as headword}
-          {@const h = headword}
+        {#each result.entry.headwords as h}
           <section class="lookup-sheet__headword">
             <div class="lookup-sheet__line">
               <span class="lookup-sheet__lemma" lang="ja">{h.expression}</span>
@@ -237,7 +250,7 @@
             {/if}
             {#each h.blocks as block}
               <div class="lookup-sheet__dict">
-                <div class="lookup-sheet__dname">{block.title}</div>
+                <div class="lookup-sheet__dname">{packLabel(block)}</div>
                 {#each block.records as record}
                   {@const items = definitionItems(record)}
                   <div class="lookup-sheet__record">
