@@ -215,7 +215,7 @@ export const cacheStorageData$ = writableBooleanLocalStorageSubject()('cacheStor
 
 export const autoReplication$ = writableStringLocalStorageSubject<AutoReplicationType>()(
   'autoReplication',
-  AutoReplicationType.Off
+  AutoReplicationType.All
 );
 
 export const replicationSaveBehavior$ =
@@ -241,7 +241,7 @@ export const oneDriveStorageSource$ = writableStringLocalStorageSubject()(
 
 export const fsStorageSource$ = writableStringLocalStorageSubject()('fsStorageSource', '');
 
-export const syncTarget$ = writableStringLocalStorageSubject()('syncTarget', '');
+export const syncTarget$ = writableStringLocalStorageSubject()('syncTarget', 'ttu-gdrive-default');
 
 export const keepLocalStatisticsOnDeletion$ = writableBooleanLocalStorageSubject()(
   'keepLocalStatisticsOnDeletion',
