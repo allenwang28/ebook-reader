@@ -114,7 +114,7 @@
       ...(isStorageSourceAvailable(StorageKey.GDRIVE, $gDriveStorageSource$, window)
         ? [
             {
-              label: 'GDrive',
+              label: 'Server',
               key: StorageKey.GDRIVE,
               requiresConnectivity: true
             }
