@@ -21,10 +21,16 @@ export function applyEntry(record: FoldedRecord | undefined, entry: LogEntry): F
 		const fields = Object.entries(row.fields).filter(([, f]) => compareStamp(f.stamp, stamp) > 0);
 		return { ...row, deleted: stamp, fields: Object.fromEntries(fields) };
 	}
-	const updates = Object.entries(entry.data).filter(([key]) =>
-		!Object.hasOwn(row.fields, key) || compareStamp(stamp, row.fields[key].stamp) > 0
+	const updates = Object.entries(entry.data).filter(
+		([key]) => !Object.hasOwn(row.fields, key) || compareStamp(stamp, row.fields[key].stamp) > 0
 	);
-	return { ...row, fields: { ...row.fields, ...Object.fromEntries(updates.map(([key, value]) => [key, { value, stamp }])) } };
+	return {
+		...row,
+		fields: {
+			...row.fields,
+			...Object.fromEntries(updates.map(([key, value]) => [key, { value, stamp }]))
+		}
+	};
 }
 
 export function foldEntries(entries: Iterable<LogEntry>) {
@@ -38,4 +44,5 @@ export function foldEntries(entries: Iterable<LogEntry>) {
 }
 
 export const isLive = (r: FoldedRecord) => Object.keys(r.fields).length > 0;
-export const sortedHistory = (r: FoldedRecord): HistoryItem[] => Object.values(r.history).sort(compareStamp);
+export const sortedHistory = (r: FoldedRecord): HistoryItem[] =>
+	Object.values(r.history).sort(compareStamp);

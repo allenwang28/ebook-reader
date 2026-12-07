@@ -4,7 +4,7 @@
   import type { Entry, Headword } from './entry.ts';
   import { morae, pitchHighs } from './pitch.ts';
   import { renderDefinitions, renderTags } from './render.ts';
-  import { savedWords, saveKey, toggleSave } from './saves.ts';
+  import { savedWords, saveKey, setWordSaved } from './saves.ts';
   import type { TapResult } from './tap-controller.ts';
   import type { TermRecord } from './types.ts';
 
@@ -193,9 +193,9 @@
     return Object.hasOwn(stats, key) ? stats[key] : '';
   }
 
-  function onSave(h: Headword) {
+  function onSave(h: Headword, saved: boolean) {
     if (result?.kind !== 'entry') return;
-    void toggleSave(h, result.context).catch(() => undefined);
+    void setWordSaved(h, !saved, result.context).catch(() => undefined);
   }
 </script>
 
@@ -253,7 +253,7 @@
                 class="lookup-sheet__save"
                 aria-pressed={saved}
                 aria-label="Save {h.expression}"
-                on:click|stopPropagation={() => onSave(h)}
+                on:click|stopPropagation={() => onSave(h, saved)}
                 on:pointerdown|stopPropagation
               >
                 {saved ? '★ Saved' : '☆ Save'}

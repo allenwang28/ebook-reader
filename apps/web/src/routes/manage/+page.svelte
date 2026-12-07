@@ -56,7 +56,7 @@
   import { combineLatest, map, Observable, share, Subject, switchMap, takeUntil } from 'rxjs';
   import { onDestroy, onMount, tick } from 'svelte';
   import { flushLookups, startLookupFlushTriggers } from '$lib/lookup/record.ts';
-  import { loadSaved, startSaveSyncTriggers } from '$lib/lookup/saves.ts';
+  import { configureSync, init, startSyncTriggers } from '$lib/lookup/saves.ts';
   import Fa from 'svelte-fa';
   import DictionaryTab from '$lib/dictionaries/dictionary-tab.svelte';
   import { downloadPack } from '$lib/dictionaries/download';
@@ -307,8 +307,9 @@
   onMount(() => {
     void flushLookups();
     const stopLookups = startLookupFlushTriggers();
-    void loadSaved().catch(() => undefined);
-    const stopSaves = startSaveSyncTriggers();
+    configureSync({ migrateLegacy: true });
+    void init().catch(() => undefined);
+    const stopSaves = startSyncTriggers();
     return () => {
       stopLookups();
       stopSaves();
