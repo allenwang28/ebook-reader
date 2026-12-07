@@ -1,4 +1,4 @@
-// Saved words store, IndexedDB outbox and NDJSON line fitting.
+// Saved words store, IndexedDB outbox, NDJSON line fitting and sync loop.
 import { openDB } from 'idb';
 import type { IDBPDatabase } from 'idb';
 import { writable } from 'svelte/store';
@@ -32,12 +32,27 @@ export interface SavedWord {
 	at: string;
 }
 
+export interface SyncSavesOpts {
+	catchUp?: boolean | 'throttled';
+	fetch?: typeof fetch;
+	timeoutMs?: number;
+	now?: () => number;
+}
+
+type CatchUp = false | 'throttled' | true;
+type BatchResult = 'more' | 'empty' | 'failed';
+
 export const SEEN_CAP = 2000;
 
 const DB_NAME = 'ttsu-saves';
 const OUTBOX_STORE = 'outbox';
 const SAVED_STORE = 'saved';
 const MAX_LINE_BYTES = 8192;
+const ENDPOINT = '/api/saves';
+const BATCH_LINES = 200;
+const BATCH_BYTES = 512 * 1024;
+const SYNC_TIMEOUT_MS = 8000;
+const THROTTLE_MS = 30_000;
 
 const encoder = new TextEncoder();
 
@@ -45,6 +60,7 @@ export const saveKey = (expression: string, reading: string): string =>
 	expression + '\u0000' + reading;
 
 let savedMap = new Map<string, SavedWord>();
+let savedVersion = 0;
 const savedStore = writable<Map<string, SavedWord>>(new Map());
 export const savedWords: Readable<Map<string, SavedWord>> = { subscribe: savedStore.subscribe };
 
@@ -52,15 +68,22 @@ let dbPromise: Promise<IDBPDatabase> | undefined;
 let currentDb: IDBPDatabase | undefined;
 let loadPromise: Promise<void> | undefined;
 let syncRunning: Promise<void> | undefined;
-let lastCatchUpAt = 0;
+let runAgain = false;
+let pendingCatchUp: CatchUp = false;
+let pendingFetch: typeof fetch | undefined;
+let pendingTimeoutMs: number | undefined;
+let pendingNow: (() => number) | undefined;
+let lastCatchUpAt: number | undefined;
+let defaultFetch: typeof fetch | undefined;
 let persistRequested = false;
 let autoSync = true;
-let syncObserver: (() => void) | undefined;
 const keyQueues = new Map<string, Promise<void>>();
 
 function resetDbHandle(): void {
+	const d = currentDb;
 	dbPromise = undefined;
 	currentDb = undefined;
+	d?.close();
 }
 
 function db(): Promise<IDBPDatabase> {
@@ -73,7 +96,6 @@ function db(): Promise<IDBPDatabase> {
 			},
 			blocking(_cur, _blocked, event) {
 				(event.target as IDBDatabase | null)?.close();
-				currentDb?.close();
 				resetDbHandle();
 			},
 			terminated() {
@@ -173,40 +195,264 @@ export function fitSaveLine(line: SaveLine): SaveLine {
 
 function triggerSync(): void {
 	if (!autoSync) return;
-	syncObserver?.();
 	void syncSaves();
 }
 
-export async function syncSaves(
-	_opts?: { catchUp?: boolean | 'throttled'; fetch?: typeof fetch; timeoutMs?: number; now?: () => number }
+function mergeCatchUp(a: CatchUp, b: CatchUp): CatchUp {
+	if (a === true || b === true) return true;
+	if (a === 'throttled' || b === 'throttled') return 'throttled';
+	return false;
+}
+
+function resolveFetch(override?: typeof fetch): typeof fetch {
+	if (override) return override;
+	if (defaultFetch) return defaultFetch;
+	return (...args: Parameters<typeof fetch>) => globalThis.fetch(...args);
+}
+
+async function fetchWithTimeout<T>(
+	timeoutMs: number,
+	run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			controller.abort();
+			reject(new Error('saves sync timed out'));
+		}, timeoutMs);
+	});
+	try {
+		return await Promise.race([run(controller.signal), timeout]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Sends one NDJSON batch (oldest first); returns 'more', 'empty', or 'failed'. */
+async function sendBatch(doFetch: typeof fetch, timeoutMs: number): Promise<BatchResult> {
+	const d = await db();
+	const keys: IDBValidKey[] = [];
+	const lines: string[] = [];
+	let bytes = 0;
+	const tx = d.transaction(OUTBOX_STORE, 'readonly');
+	let cursor = await tx.objectStore(OUTBOX_STORE).openCursor();
+	while (cursor && keys.length < BATCH_LINES) {
+		const line = JSON.stringify(cursor.value) + '\n';
+		const size = encoder.encode(line).length;
+		if (keys.length > 0 && bytes + size > BATCH_BYTES) break;
+		keys.push(cursor.key);
+		lines.push(line);
+		bytes += size;
+		cursor = await cursor.continue();
+	}
+	await tx.done;
+	if (keys.length === 0) return 'empty';
+
+	try {
+		const response = await fetchWithTimeout(timeoutMs, (signal) =>
+			doFetch(ENDPOINT, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/x-ndjson' },
+				body: lines.join(''),
+				credentials: 'same-origin',
+				signal
+			})
+		);
+		if (response.status !== 200) return 'failed';
+	} catch {
+		return 'failed';
+	}
+
+	const del = d.transaction(OUTBOX_STORE, 'readwrite');
+	for (const key of keys) del.store.delete(key);
+	await del.done;
+	return 'more';
+}
+
+function parseSavedResponse(body: unknown): SavedWord[] | null {
+	if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+	const saved = (body as { saved?: unknown }).saved;
+	if (!Array.isArray(saved)) return null;
+	const out: SavedWord[] = [];
+	for (const item of saved) {
+		if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+		const { expression, reading, at } = item as Record<string, unknown>;
+		if (typeof expression !== 'string' || typeof reading !== 'string' || typeof at !== 'string') {
+			return null;
+		}
+		out.push({ expression, reading, at });
+	}
+	return out;
+}
+
+/** Rebuilds `saved` in one transaction: clear, put server set, replay outbox save/unsave in order. */
+export async function rebuildSaved(server: SavedWord[]): Promise<void> {
+	const d = await db();
+	const tx = d.transaction([OUTBOX_STORE, SAVED_STORE], 'readwrite');
+	const outbox = tx.objectStore(OUTBOX_STORE);
+	const saved = tx.objectStore(SAVED_STORE);
+
+	const next = new Map<string, SavedWord>();
+	await saved.clear();
+	for (const item of server) {
+		const word: SavedWord = {
+			expression: item.expression,
+			reading: item.reading,
+			at: item.at
+		};
+		const key = saveKey(word.expression, word.reading);
+		await saved.put({ key, ...word });
+		next.set(key, word);
+	}
+
+	let cursor = await outbox.openCursor();
+	while (cursor) {
+		const line = cursor.value as SaveLine;
+		if (line.op === 'save') {
+			const word: SavedWord = {
+				expression: line.expression,
+				reading: line.reading,
+				at: line.at
+			};
+			const key = saveKey(word.expression, word.reading);
+			await saved.put({ key, ...word });
+			next.set(key, word);
+		} else if (line.op === 'unsave') {
+			const key = saveKey(line.expression, line.reading);
+			await saved.delete(key);
+			next.delete(key);
+		}
+		cursor = await cursor.continue();
+	}
+
+	await tx.done;
+	savedVersion++;
+	savedMap = next;
+	savedStore.set(new Map(savedMap));
+}
+
+function isCatchUpDue(catchUp: CatchUp, now: () => number): boolean {
+	if (catchUp === true) return true;
+	if (catchUp === 'throttled') {
+		return lastCatchUpAt === undefined || now() - lastCatchUpAt >= THROTTLE_MS;
+	}
+	return false;
+}
+
+async function runCatchUp(
+	doFetch: typeof fetch,
+	timeoutMs: number,
+	now: () => number
 ): Promise<void> {
-	// Stub in Task 3; Task 4 fills in flush + catch-up.
-	void lastCatchUpAt;
+	let server: SavedWord[] | null = null;
+	try {
+		server = await fetchWithTimeout(timeoutMs, async (signal) => {
+			const response = await doFetch(ENDPOINT, {
+				method: 'GET',
+				credentials: 'same-origin',
+				cache: 'no-store',
+				signal
+			});
+			if (response.status !== 200) return null;
+			return parseSavedResponse(await response.json());
+		});
+	} catch {
+		return;
+	}
+	if (!server) return;
+	await rebuildSaved(server);
+	lastCatchUpAt = now();
+}
+
+/** Single-flight sync loop: flushes outbox to Fedora, then optionally catches up from GET /api/saves. */
+export function syncSaves(opts: SyncSavesOpts = {}): Promise<void> {
+	if (syncRunning) {
+		runAgain = true;
+		pendingCatchUp = mergeCatchUp(pendingCatchUp, opts.catchUp ?? false);
+		if (opts.fetch) pendingFetch = opts.fetch;
+		if (opts.timeoutMs !== undefined) pendingTimeoutMs = opts.timeoutMs;
+		if (opts.now) pendingNow = opts.now;
+		return syncRunning;
+	}
+
+	syncRunning = (async () => {
+		try {
+			let catchUp: CatchUp = opts.catchUp ?? false;
+			let doFetch = resolveFetch(opts.fetch);
+			let timeoutMs = opts.timeoutMs ?? SYNC_TIMEOUT_MS;
+			let now = opts.now ?? Date.now;
+			for (;;) {
+				runAgain = false;
+				pendingCatchUp = false;
+				pendingFetch = undefined;
+				pendingTimeoutMs = undefined;
+				pendingNow = undefined;
+
+				let status: BatchResult;
+				do {
+					status = await sendBatch(doFetch, timeoutMs);
+				} while (status === 'more');
+
+				if (status === 'empty' && isCatchUpDue(catchUp, now)) {
+					await runCatchUp(doFetch, timeoutMs, now);
+				}
+
+				if (!runAgain) break;
+				catchUp = pendingCatchUp;
+				if (pendingFetch) doFetch = pendingFetch;
+				if (pendingTimeoutMs !== undefined) timeoutMs = pendingTimeoutMs;
+				if (pendingNow) now = pendingNow;
+			}
+		} catch {
+			resetDbHandle(); // never throws
+		} finally {
+			syncRunning = undefined;
+			runAgain = false;
+			pendingCatchUp = false;
+			pendingFetch = undefined;
+			pendingTimeoutMs = undefined;
+			pendingNow = undefined;
+		}
+	})();
+	return syncRunning;
+}
+
+/** Starts save-sync triggers: runs an initial catch-up sync, then syncs on `online` and visible. */
+export function startSaveSyncTriggers(): () => void {
+	const onOnline = () => void syncSaves({ catchUp: true });
+	const onVisible = () => {
+		if (document.visibilityState === 'visible') void syncSaves({ catchUp: 'throttled' });
+	};
+	window.addEventListener('online', onOnline);
+	document.addEventListener('visibilitychange', onVisible);
+	void syncSaves({ catchUp: true });
+	return () => {
+		window.removeEventListener('online', onOnline);
+		document.removeEventListener('visibilitychange', onVisible);
+	};
 }
 
 /** Loads the saved word set from IndexedDB once; repeat calls share the promise. */
 export function loadSaved(): Promise<void> {
 	if (loadPromise) return loadPromise;
-	let failed = false;
-	let p: Promise<void> | undefined;
-	p = (async () => {
-		try {
-			const d = await db();
-			const rows = (await d.getAll(SAVED_STORE)) as (SavedWord & { key: string })[];
-			const next = new Map<string, SavedWord>();
-			for (const r of rows) {
-				next.set(r.key, { expression: r.expression, reading: r.reading, at: r.at });
-			}
-			savedMap = next;
-			savedStore.set(new Map(savedMap));
-		} catch (err) {
-			failed = true;
-			if (p && loadPromise === p) loadPromise = undefined;
-			resetDbHandle();
-			throw err;
+	const version = savedVersion;
+	const p = (async () => {
+		const d = await db();
+		const rows = (await d.getAll(SAVED_STORE)) as (SavedWord & { key: string })[];
+		if (savedVersion !== version) return;
+		const next = new Map<string, SavedWord>();
+		for (const r of rows) {
+			next.set(r.key, { expression: r.expression, reading: r.reading, at: r.at });
 		}
-	})();
-	if (!failed) loadPromise = p;
+		savedMap = next;
+		savedStore.set(new Map(savedMap));
+	})().catch((err) => {
+		if (loadPromise === p) loadPromise = undefined;
+		resetDbHandle();
+		throw err;
+	});
+	loadPromise = p;
 	return p;
 }
 
@@ -287,6 +533,7 @@ async function runToggle(h: Headword, key: string, ctx: SaveContext): Promise<bo
 	} else {
 		savedMap.delete(key);
 	}
+	savedVersion++;
 	savedStore.set(new Map(savedMap));
 	triggerSync();
 	return outcome.saved;
@@ -366,8 +613,8 @@ export function _setAutoSyncForTests(enabled: boolean): void {
 	autoSync = enabled;
 }
 
-export function _setSyncObserverForTests(fn: (() => void) | undefined): void {
-	syncObserver = fn;
+export function _setDefaultFetchForTests(fn: typeof fetch | undefined): void {
+	defaultFetch = fn;
 }
 
 export function _closeDbForTests(): void {
@@ -377,16 +624,15 @@ export function _closeDbForTests(): void {
 export async function _resetForTests(): Promise<void> {
 	if (syncRunning) await syncRunning;
 	loadPromise = undefined;
-	lastCatchUpAt = 0;
+	lastCatchUpAt = undefined;
+	defaultFetch = undefined;
 	persistRequested = false;
-	syncObserver = undefined;
+	savedVersion = 0;
 	keyQueues.clear();
 	savedMap = new Map();
 	savedStore.set(new Map());
 	const p = dbPromise;
-	const d = currentDb;
 	resetDbHandle();
-	d?.close();
 	if (p) {
 		try {
 			(await p).close();

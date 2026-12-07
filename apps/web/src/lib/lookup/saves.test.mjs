@@ -8,12 +8,15 @@ import {
 	_closeDbForTests,
 	_resetForTests,
 	_setAutoSyncForTests,
-	_setSyncObserverForTests,
+	_setDefaultFetchForTests,
 	fitSaveLine,
 	loadSaved,
+	rebuildSaved,
 	recordSeen,
 	saveKey,
 	savedWords,
+	startSaveSyncTriggers,
+	syncSaves,
 	toggleSave
 } from './saves.ts';
 
@@ -81,9 +84,8 @@ function stubOpenFail() {
 }
 
 beforeEach(async () => {
-	_setSyncObserverForTests(undefined);
-	await deleteDB('ttsu-saves');
 	await _resetForTests();
+	await deleteDB('ttsu-saves');
 	_setAutoSyncForTests(false);
 });
 
@@ -178,19 +180,26 @@ test('recordSeen only for saved heads', async () => {
 	const c1 = ctx({ sentence: 's1', book: 'b1', surface: 'surf1' });
 
 	// Neither saved -> adds none and doesn't call syncSaves.
-	let syncCalls = 0;
-	_setSyncObserverForTests(() => {
-		syncCalls++;
+	let fetchCalls = 0;
+	_setDefaultFetchForTests(async () => {
+		fetchCalls++;
+		return new Response('{}', { status: 200 });
 	});
 	_setAutoSyncForTests(true);
 	await recordSeen([A, B], c1);
-	assert.equal(syncCalls, 0);
+	assert.equal(fetchCalls, 0);
 	assert.equal((await readStores()).outbox.length, 0);
 	_setAutoSyncForTests(false);
-	_setSyncObserverForTests(undefined);
 
 	// A saved, B not -> one seen line for A.
 	await toggleSave(A, c1);
+	// Outbox now has save A; calling recordSeen with only unsaved B must not trigger sync.
+	_setAutoSyncForTests(true);
+	await recordSeen([B], c1);
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(fetchCalls, 0);
+	_setAutoSyncForTests(false);
+	_setDefaultFetchForTests(undefined);
 	await recordSeen([A, B], ctx({ sentence: 's2', book: 'b2', surface: 'surf2' }));
 	let { outbox } = await readStores();
 	let seen = outbox.filter((l) => l.op === 'seen');
@@ -365,4 +374,425 @@ test('loadSaved restores stars after module reload', async () => {
 	await loadSaved();
 	assert.equal(get(savedWords).has(saveKey('星', 'ほし')), true);
 	assert.equal(get(savedWords).has(saveKey('かな', '')), true);
+});
+
+test('flush sends NDJSON batches and deletes acked lines', async () => {
+	const A = makeHead('一', 'いち');
+	const B = makeHead('二', 'に');
+	const C = makeHead('三', 'さん');
+	await toggleSave(A, ctx());
+	await toggleSave(B, ctx());
+	await toggleSave(C, ctx());
+
+	// 500 leaves all 3 in outbox.
+	const failLog = [];
+	await syncSaves({
+		fetch: async (url, init) => {
+			failLog.push({ url, init });
+			return new Response('err', { status: 500 });
+		}
+	});
+	assert.equal(failLog.length, 1);
+	assert.equal(failLog[0].url, '/api/saves');
+	assert.equal(failLog[0].init.method, 'POST');
+	assert.equal(failLog[0].init.headers['Content-Type'], 'application/x-ndjson');
+	assert.equal(failLog[0].init.credentials, 'same-origin');
+	assert.ok(failLog[0].init.body.endsWith('\n'));
+	assert.equal(failLog[0].init.body.split('\n').filter(Boolean).length, 3);
+	assert.equal((await readStores()).outbox.length, 3);
+
+	// 200 deletes all 3 from outbox.
+	const okLog = [];
+	await syncSaves({
+		fetch: async (url, init) => {
+			okLog.push({ url, init, lines: init.body.split('\n').filter(Boolean) });
+			return new Response('{}', { status: 200 });
+		}
+	});
+	assert.equal(okLog.length, 1);
+	assert.equal(okLog[0].url, '/api/saves');
+	assert.equal(okLog[0].init.headers['Content-Type'], 'application/x-ndjson');
+	assert.deepEqual(
+		okLog[0].lines.map((l) => JSON.parse(l).expression),
+		['一', '二', '三']
+	);
+	assert.equal((await readStores()).outbox.length, 0);
+});
+
+test('flush splits batches over 200 lines and keeps outbox on timeout', async () => {
+	const A = makeHead('多い', 'おおい');
+	await toggleSave(A, ctx());
+	for (let i = 0; i < 204; i++) {
+		await recordSeen([A], ctx({ sentence: `s${i}` }));
+	}
+	assert.equal((await readStores()).outbox.length, 205);
+
+	// Timeout keeps all lines and never throws.
+	const hangFetch = (_url, init) =>
+		new Promise((_, reject) =>
+			init.signal.addEventListener('abort', () => reject(new Error('aborted')))
+		);
+	await syncSaves({ fetch: hangFetch, timeoutMs: 20 });
+	assert.equal((await readStores()).outbox.length, 205);
+
+	// 205 lines -> 200 + 5.
+	const batchSizes = [];
+	await syncSaves({
+		fetch: async (_url, init) => {
+			batchSizes.push(init.body.split('\n').filter(Boolean).length);
+			return new Response('{}', { status: 200 });
+		}
+	});
+	assert.deepEqual(batchSizes, [200, 5]);
+	assert.equal((await readStores()).outbox.length, 0);
+});
+
+test('rebuildSaved applies pending ops on top', async () => {
+	// Setup (auto-sync off): local saved {A, D}; outbox holds a pending save C and unsave D.
+	await loadSaved();
+	const d = await openDB('ttsu-saves');
+	const tx = d.transaction(['saved', 'outbox'], 'readwrite');
+	await tx.objectStore('saved').put({
+		key: saveKey('A', 'a'),
+		expression: 'A',
+		reading: 'a',
+		at: '2026-12-07T00:00:01.000Z'
+	});
+	await tx.objectStore('saved').put({
+		key: saveKey('D', 'd'),
+		expression: 'D',
+		reading: 'd',
+		at: '2026-12-07T00:00:02.000Z'
+	});
+	await tx.objectStore('outbox').add({
+		id: '00000000-0000-4000-8000-000000000001',
+		at: '2026-12-07T00:00:03.000Z',
+		op: 'save',
+		expression: 'C',
+		reading: 'c'
+	});
+	await tx.objectStore('outbox').add({
+		id: '00000000-0000-4000-8000-000000000002',
+		at: '2026-12-07T00:00:04.000Z',
+		op: 'unsave',
+		expression: 'D',
+		reading: 'd'
+	});
+	await tx.objectStore('outbox').add({
+		id: '00000000-0000-4000-8000-000000000003',
+		at: '2026-12-07T00:00:05.000Z',
+		op: 'seen',
+		expression: 'A',
+		reading: 'a'
+	});
+	await tx.done;
+	d.close();
+
+	await rebuildSaved([
+		{ expression: 'B', reading: 'b', at: '2026-12-07T00:00:00.000Z' },
+		{ expression: 'D', reading: 'd', at: '2026-12-07T00:00:02.000Z' }
+	]);
+
+	const expectedKeys = [saveKey('B', 'b'), saveKey('C', 'c')].sort();
+	assert.deepEqual([...get(savedWords).keys()].sort(), expectedKeys);
+	const { saved } = await readStores();
+	assert.deepEqual(
+		saved.map((r) => r.key).sort(),
+		expectedKeys
+	);
+});
+
+test('catch-up skipped when flush fails', async () => {
+	await toggleSave(makeHead('失敗', 'しっぱい'), ctx());
+	const methods = [];
+	await syncSaves({
+		catchUp: true,
+		fetch: async (_url, init = {}) => {
+			const method = init.method ?? 'GET';
+			methods.push(method);
+			return new Response('err', { status: 500 });
+		}
+	});
+	assert.deepEqual(methods, ['POST']);
+	assert.equal((await readStores()).outbox.length, 1);
+});
+
+test('catch-up ignores bad responses', async () => {
+	const A = makeHead('守る', 'まもる');
+	await toggleSave(A, ctx());
+	// Drain outbox so catch-up runs directly.
+	await syncSaves({ fetch: async () => new Response('{}', { status: 200 }) });
+	const keyA = saveKey('守る', 'まもる');
+	assert.deepEqual([...get(savedWords).keys()], [keyA]);
+
+	const badFetches = [
+		async () => new Response('err', { status: 500 }),
+		async () => new Response('{not valid json', { status: 200 }),
+		async () => new Response(JSON.stringify({ saved: {} }), { status: 200 }),
+		async () =>
+			new Response(
+				JSON.stringify({ saved: [{ expression: 'B', at: '2026-12-07T00:00:00.000Z' }] }),
+				{ status: 200 }
+			),
+		(_url, init) =>
+			new Promise((_, reject) =>
+				init.signal.addEventListener('abort', () => reject(new Error('aborted')))
+			)
+	];
+
+	for (const badFetch of badFetches) {
+		await syncSaves({ catchUp: true, fetch: badFetch, timeoutMs: 20 });
+		assert.deepEqual([...get(savedWords).keys()], [keyA]);
+		const { saved } = await readStores();
+		assert.deepEqual(
+			saved.map((r) => r.key),
+			[keyA]
+		);
+	}
+});
+
+test('tap during catch-up survives rebuild', async () => {
+	_setAutoSyncForTests(true);
+	const calls = [];
+	let resolveGet;
+	let getStarted;
+	const getStartedPromise = new Promise((r) => {
+		getStarted = r;
+	});
+	const fake = async (url, init = {}) => {
+		const method = init.method ?? 'GET';
+		calls.push({ url, method, body: init.body });
+		if (method === 'GET') {
+			getStarted();
+			return await new Promise((resolve) => {
+				resolveGet = resolve;
+			});
+		}
+		return new Response('{}', { status: 200 });
+	};
+	_setDefaultFetchForTests(fake);
+
+	const syncPromise = syncSaves({ catchUp: true });
+	await getStartedPromise;
+
+	const A = makeHead('試す', 'ためす');
+	assert.equal(await toggleSave(A, ctx()), true);
+	// No POST while GET is still pending.
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		['GET']
+	);
+
+	resolveGet(new Response(JSON.stringify({ saved: [] }), { status: 200 }));
+	await syncPromise;
+
+	const keyA = saveKey('試す', 'ためす');
+	assert.equal(get(savedWords).has(keyA), true);
+	const { outbox, saved } = await readStores();
+	assert.equal(saved.length, 1);
+	assert.equal(saved[0].key, keyA);
+	assert.equal(outbox.length, 0);
+
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		['GET', 'POST']
+	);
+	const posted = calls[1].body
+		.split('\n')
+		.filter(Boolean)
+		.map((l) => JSON.parse(l));
+	assert.equal(posted.length, 1);
+	assert.equal(posted[0].op, 'save');
+	assert.equal(posted[0].expression, '試す');
+	assert.equal(posted[0].reading, 'ためす');
+});
+
+test('flush before catch-up', async () => {
+	await toggleSave(makeHead('順序', 'じゅんじょ'), ctx());
+	const calls = [];
+	await syncSaves({
+		catchUp: true,
+		fetch: async (url, init = {}) => {
+			const method = init.method ?? 'GET';
+			calls.push({ url, method, init });
+			if (method === 'GET') {
+				return new Response(
+					JSON.stringify({
+						saved: [{ expression: '順序', reading: 'じゅんじょ', at: '2026-12-07T00:00:00.000Z' }]
+					}),
+					{ status: 200 }
+				);
+			}
+			return new Response('{}', { status: 200 });
+		}
+	});
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		['POST', 'GET']
+	);
+	assert.equal(calls[1].url, '/api/saves');
+	assert.equal(calls[1].init.credentials, 'same-origin');
+	assert.equal(calls[1].init.cache, 'no-store');
+});
+
+test('throttled catch-up', async () => {
+	let t = 1000;
+	const now = () => t;
+	const calls = [];
+	const fake = async (url, init = {}) => {
+		const method = init.method ?? 'GET';
+		calls.push({ url, method });
+		if (method === 'GET') {
+			return new Response(JSON.stringify({ saved: [] }), { status: 200 });
+		}
+		return new Response('{}', { status: 200 });
+	};
+
+	await toggleSave(makeHead('一', 'いち'), ctx());
+	await syncSaves({ catchUp: 'throttled', fetch: fake, now });
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		['POST', 'GET']
+	);
+
+	// 10 s later: flushes pending line, skips GET.
+	t += 10_000;
+	await toggleSave(makeHead('二', 'に'), ctx());
+	await syncSaves({ catchUp: 'throttled', fetch: fake, now });
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		['POST', 'GET', 'POST']
+	);
+
+	// 31 s after the first catch-up: issues a second GET.
+	t += 21_000;
+	await syncSaves({ catchUp: 'throttled', fetch: fake, now });
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		['POST', 'GET', 'POST', 'GET']
+	);
+});
+
+test('concurrent sync merges catchUp so strongest request wins', async () => {
+	// Prime lastCatchUpAt at t=1000 so 'throttled' at t=5000 would skip GET.
+	let t = 1000;
+	const now = () => t;
+	await syncSaves({
+		catchUp: true,
+		now,
+		fetch: async () => new Response(JSON.stringify({ saved: [] }), { status: 200 })
+	});
+
+	t = 5000;
+	await toggleSave(makeHead('競合', 'きょうごう'), ctx());
+	const methods = [];
+	let releasePost;
+	let postStarted;
+	const postStartedPromise = new Promise((r) => {
+		postStarted = r;
+	});
+	const fake = async (_url, init = {}) => {
+		const method = init.method ?? 'GET';
+		methods.push(method);
+		if (method === 'POST') {
+			postStarted();
+			await new Promise((r) => {
+				releasePost = r;
+			});
+			return new Response('{}', { status: 200 });
+		}
+		return new Response(
+			JSON.stringify({
+				saved: [{ expression: '競合', reading: 'きょうごう', at: '2026-12-07T00:00:00.000Z' }]
+			}),
+			{ status: 200 }
+		);
+	};
+	_setDefaultFetchForTests(fake);
+
+	const p1 = syncSaves({ now });
+	await postStartedPromise;
+	// While flush-only sync is in flight, queue throttled and full catch-up; true must win over throttled.
+	const p2 = syncSaves({ catchUp: 'throttled', now });
+	const p3 = syncSaves({ catchUp: true, now });
+	const p4 = syncSaves({ catchUp: 'throttled', now });
+	assert.equal(p2, p1);
+	assert.equal(p3, p1);
+	assert.equal(p4, p1);
+
+	releasePost();
+	await p1;
+	assert.deepEqual(methods, ['POST', 'GET']);
+});
+
+test('startSaveSyncTriggers runs startup, online, and throttled visible syncs', async () => {
+	const origWindow = globalThis.window;
+	const origDocument = globalThis.document;
+	const fakeWindow = new EventTarget();
+	const fakeDocument = new EventTarget();
+	fakeDocument.visibilityState = 'hidden';
+	globalThis.window = fakeWindow;
+	globalThis.document = fakeDocument;
+
+	const calls = [];
+	const waiters = [];
+	const fake = async (url, init = {}) => {
+		const method = init.method ?? 'GET';
+		calls.push({ url, method });
+		waiters.shift()?.();
+		return new Response(JSON.stringify({ saved: [] }), { status: 200 });
+	};
+	const nextCall = () => new Promise((r) => waiters.push(r));
+	_setDefaultFetchForTests(fake);
+
+	let stop;
+	try {
+		const startup = nextCall();
+		stop = startSaveSyncTriggers();
+		await startup;
+		await syncSaves();
+		assert.deepEqual(
+			calls.map((c) => c.method),
+			['GET']
+		);
+
+		// visibilitychange while hidden does nothing.
+		fakeDocument.visibilityState = 'hidden';
+		fakeDocument.dispatchEvent(new Event('visibilitychange'));
+		await syncSaves();
+		assert.equal(calls.length, 1);
+
+		// visibilitychange to visible within 30 s flushes pending lines without a second GET.
+		await toggleSave(makeHead('可視', 'かし'), ctx());
+		const visPost = nextCall();
+		fakeDocument.visibilityState = 'visible';
+		fakeDocument.dispatchEvent(new Event('visibilitychange'));
+		await visPost;
+		await syncSaves();
+		assert.deepEqual(
+			calls.map((c) => c.method),
+			['GET', 'POST']
+		);
+
+		// online triggers full catchUp: true even within 30 s.
+		const onlineGet = nextCall();
+		fakeWindow.dispatchEvent(new Event('online'));
+		await onlineGet;
+		await syncSaves();
+		assert.deepEqual(
+			calls.map((c) => c.method),
+			['GET', 'POST', 'GET']
+		);
+
+		// After cleanup, events no longer trigger sync.
+		stop();
+		stop = undefined;
+		fakeWindow.dispatchEvent(new Event('online'));
+		await syncSaves();
+		assert.equal(calls.length, 3);
+	} finally {
+		stop?.();
+		globalThis.window = origWindow;
+		globalThis.document = origDocument;
+	}
 });
