@@ -7,6 +7,7 @@
  */
 import type { DownloadPhase } from './download';
 import type { Pack } from './storage';
+import { SERVER_NAME } from '../server-name.ts';
 
 export type TransferPhase = DownloadPhase | 'saving';
 
@@ -38,11 +39,11 @@ export function failureMessage(error: unknown): { message: string; quota: boolea
   }
   switch (e?.reason) {
     case 'timeout':
-      return { message: 'Fedora stopped responding.', quota: false };
+      return { message: `${SERVER_NAME} stopped responding.`, quota: false };
     case 'network':
       return { message: 'Connection lost.', quota: false };
     case 'http':
-      return { message: `Fedora refused the download (HTTP ${e.status}).`, quota: false };
+      return { message: `${SERVER_NAME} refused the download (HTTP ${e.status}).`, quota: false };
     case 'truncated':
       return { message: 'Download was interrupted.', quota: false };
     case 'oversize':

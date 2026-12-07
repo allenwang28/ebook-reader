@@ -7,6 +7,7 @@
  * a retry is a brand-new request from byte zero.
  */
 import type { Pack } from './storage';
+import { SERVER_NAME } from '../server-name.ts';
 
 export const CATALOG_URL = '/dictionaries/catalog.json';
 export const CATALOG_TIMEOUT_MS = 8_000;
@@ -81,7 +82,7 @@ export function toPack(entry: unknown): Pack | null {
 
 function networkError(error: unknown, timedOut: boolean): DownloadError {
   if (error instanceof DownloadError) return error;
-  if (timedOut) return new DownloadError('timeout', 'Fedora did not respond in time');
+  if (timedOut) return new DownloadError('timeout', `${SERVER_NAME} did not respond in time`);
   return new DownloadError('network', `Network error: ${(error as Error)?.message ?? error}`);
 }
 

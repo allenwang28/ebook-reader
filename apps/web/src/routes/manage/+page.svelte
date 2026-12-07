@@ -73,6 +73,7 @@
   import CloudCard from '$lib/library/cloud-card.svelte';
   import { downloadDropped, downloadUploaded, type LibraryDownloadDeps } from '$lib/library/download';
   import { fetchListing, mergeLibrary, type FedoraListing, type LibraryBook } from '$lib/library/list';
+  import { SERVER_NAME } from '$lib/server-name';
   import { saveUploadedBook } from '$lib/library/save';
   import { DownloadError, fetchWithIdleTimeout, sha256Hex } from '$lib/dictionaries/download';
   import { flushPendingUploads, uploadOrQueue, type UploadDeps } from '$lib/library/upload';
@@ -338,7 +339,7 @@
       return;
     }
     if (fedoraReachable === false) {
-      showLibraryToast(`“${book.title}” needs a connection. Connect to Fedora to download it.`);
+      showLibraryToast(`“${book.title}” needs a connection. Connect to ${SERVER_NAME} to download it.`);
       return;
     }
     if (replicationToProgress) {
@@ -412,7 +413,7 @@
   async function removalBlocker({ id, title }: { id: number; title: string }) {
     const listing = await refreshFedora();
     if (!listing) {
-      return `Can’t reach Fedora right now, so “${title}” can’t be confirmed there. Try again when you’re connected.`;
+      return `Can’t reach ${SERVER_NAME} right now, so “${title}” can’t be confirmed there. Try again when you’re connected.`;
     }
     const [merged] = mergeLibrary([{ id, title }], listing);
     const remote = merged.state === 'local' ? merged.uploaded : null;
@@ -421,7 +422,7 @@
     }
     const bookmark = await (await database.db).get('bookmark', id);
     if ((bookmark?.lastBookmarkModified ?? 0) > remote.remoteBookmarkModified) {
-      return `“${title}” has reading progress that hasn’t synced to Fedora yet. Open it while connected, then try again.`;
+      return `“${title}” has reading progress that hasn’t synced to ${SERVER_NAME} yet. Open it while connected, then try again.`;
     }
     return '';
   }
@@ -451,7 +452,7 @@
       );
       if (error) throw new Error(error);
       optionsBook = null;
-      showLibraryToast(`Removed. “${book.title}” is still on Fedora.`);
+      showLibraryToast(`Removed. “${book.title}” is still on ${SERVER_NAME}.`);
     } catch (error: any) {
       optionsBook = null;
       showError('Remove failed', error?.message ?? String(error), 'Error(s) occurred during removal');
@@ -1110,7 +1111,7 @@
   {#if managerTab === 'books'}
     <div class="relative z-[1] flex items-center justify-between gap-3 py-2" data-testid="books-subrow">
       <span class="min-w-0 truncate text-sm opacity-70">
-        {fedoraBookCount === null ? '' : `${pluralize(fedoraBookCount, 'book')} on Fedora · `}{browserBookCount} on this device
+        {fedoraBookCount === null ? '' : `${pluralize(fedoraBookCount, 'book')} on ${SERVER_NAME} · `}{browserBookCount} on this device
       </span>
       <label class="{buttonClasses} shrink-0 border border-current">
         Upload
@@ -1131,8 +1132,8 @@
       >
         <span>
           {fedoraListing
-            ? 'Offline. Showing Fedora’s library from the last time you were connected.'
-            : 'Offline. Can’t reach Fedora to show its library.'}
+            ? `Offline. Showing ${SERVER_NAME}’s library from the last time you were connected.`
+            : `Offline. Can’t reach ${SERVER_NAME} to show its library.`}
         </span>
         <button
           type="button"

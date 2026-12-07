@@ -4,6 +4,7 @@
    * delete). The parent decides whether removal is safe and passes back a warning if not.
    */
   import { createEventDispatcher } from 'svelte';
+  import { SERVER_NAME } from '$lib/server-name';
 
   export let title: string;
   /** Fedora is being asked whether the book is safely stored there. */
@@ -36,7 +37,7 @@
     <button type="button" class={rowClasses} on:click={() => dispatch('close')}>Close</button>
   {:else}
     <p class="mb-3 text-sm text-gray-600">
-      Removes the copy on this device. The book, your bookmark and stats stay on Fedora.
+      Removes the copy on this device. The book, your bookmark and stats stay on {SERVER_NAME}.
     </p>
     <button
       type="button"
@@ -44,7 +45,7 @@
       disabled={checking}
       on:click={() => dispatch('remove')}
     >
-      {checking ? 'Checking Fedora…' : 'Remove from this device'}
+      {checking ? `Checking ${SERVER_NAME}…` : 'Remove from this device'}
     </button>
     <button type="button" class={rowClasses} on:click={() => dispatch('close')}>Cancel</button>
   {/if}

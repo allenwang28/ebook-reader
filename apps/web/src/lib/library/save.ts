@@ -9,6 +9,7 @@ import { BaseStorageHandler } from '$lib/data/storage/handler/base-handler';
 import { BrowserStorageHandler } from '$lib/data/storage/handler/browser-handler';
 import { StorageKey } from '$lib/data/storage/storage-types';
 import type { UploadedBookParts } from './download';
+import { SERVER_NAME } from '$lib/server-name';
 
 /**
  * Exposes the protected `extractBookData`. Subclasses the concrete Browser handler (itself a
@@ -36,7 +37,7 @@ export async function saveUploadedBook(
     new Blob([parts.bookdata.bytes as Uint8Array<ArrayBuffer>], { type: 'application/zip' }),
     parts.bookdata.filename
   );
-  if (!book) throw new Error(`Fedora's copy of ${title} is empty`);
+  if (!book) throw new Error(`${SERVER_NAME}'s copy of ${title} is empty`);
   // Parse everything before the first write, so a malformed part leaves no local book.
   const progress = parts.progress ? JSON.parse(text(parts.progress.bytes)) : undefined;
   const statistics = parts.statistics

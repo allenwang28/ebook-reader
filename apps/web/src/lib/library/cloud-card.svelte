@@ -9,6 +9,7 @@
   import Fa from 'svelte-fa';
   import { loadCover, saveCover } from './cache';
   import type { LibraryBook } from './list';
+  import { SERVER_NAME } from '$lib/server-name';
 
   export let book: Extract<LibraryBook, { state: 'fedora' }>;
   export let state: 'fedora' | 'downloading' | 'needs-connection';
@@ -42,7 +43,7 @@
           ? 'Download interrupted, tap to retry'
           : `Tap to download${size}`;
   $: label = `${book.title}, ${
-    state === 'needs-connection' ? 'needs connection' : 'on Fedora, tap to download'
+    state === 'needs-connection' ? 'needs connection' : `on ${SERVER_NAME}, tap to download`
   }`;
 
   const RADIUS = 22;

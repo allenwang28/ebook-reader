@@ -8,6 +8,7 @@
   import { fetchCatalog } from '$lib/dictionaries/download';
   import { listSaved, type Pack } from '$lib/dictionaries/storage';
   import type { Transfer, Transfers } from '$lib/dictionaries/transfers';
+  import { SERVER_NAME } from '$lib/server-name';
   import { onMount, type ComponentType } from 'svelte';
 
   export let transfers: Transfers;
@@ -76,7 +77,7 @@
 </script>
 
 <div class="pb-8" data-testid="dictionaries-tab">
-  <h2 class="mb-2 mt-2 text-lg font-medium">Fedora library</h2>
+  <h2 class="mb-2 mt-2 text-lg font-medium">{SERVER_NAME} library</h2>
 
   {#if localError}
     <p class="mb-2 text-sm text-red-500">{localError}</p>
@@ -168,13 +169,13 @@
 
     {#if catalogState === 'unreachable'}
       <p class="mt-2 text-sm opacity-70" data-state="unreachable">
-        Connect to Fedora to browse dictionaries
+        Connect to {SERVER_NAME} to browse dictionaries
       </p>
       <button class="{buttonClasses} mt-1 border border-current" on:click={loadCatalog}
         >Retry</button
       >
     {:else if catalogState === 'loading' && !rows.length}
-      <p class="text-sm opacity-60">Checking Fedora…</p>
+      <p class="text-sm opacity-60">Checking {SERVER_NAME}…</p>
     {/if}
   {/if}
 </div>
