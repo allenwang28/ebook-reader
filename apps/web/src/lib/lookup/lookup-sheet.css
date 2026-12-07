@@ -1,0 +1,79 @@
+/* Styles for rendered dictionary definitions. Ours, not the packs'; every selector is scoped. */
+
+/* Tailwind's reset strips list markers and padding; restore them. */
+.lookup-sheet ol,
+.lookup-sheet ul {
+  margin: 0.15em 0;
+  padding-left: 1.5em;
+}
+.lookup-sheet ol {
+  list-style-type: decimal;
+}
+.lookup-sheet ul {
+  list-style-type: disc;
+}
+.lookup-sheet li[data-sc-content='sense'] ul[data-sc-content='glossary'] {
+  list-style-type: none;
+  padding-left: 0;
+  margin: 0;
+}
+.lookup-sheet ruby rt {
+  font-size: 0.6em;
+}
+
+/* Tag pills (term tags, definition tags, Jitendex data-sc-code badges). */
+.lookup-sheet .lookup-tag,
+.lookup-sheet [data-sc-code] {
+  display: inline-block;
+  margin: 0 0.25em 0.15em 0;
+  padding: 0 0.45em;
+  border-radius: 999px;
+  font-size: 0.75em;
+  line-height: 1.5;
+  background: rgb(128 128 128 / 0.2);
+  color: inherit;
+  white-space: nowrap;
+}
+
+/* Jitendex-style muted pieces. */
+.lookup-sheet [data-sc-content='example-sentence'],
+.lookup-sheet [data-sc-content='sense-note'],
+.lookup-sheet [data-sc-content='xref'],
+.lookup-sheet [data-sc-content='attribution'] {
+  opacity: 0.7;
+  font-size: 0.9em;
+}
+.lookup-sheet [data-sc-content='example-keyword'] {
+  font-weight: bold;
+}
+.lookup-sheet [data-sc-content='misc-info'],
+.lookup-sheet [data-sc-content='part-of-speech-info'],
+.lookup-sheet [data-sc-content='field-info'] {
+  display: inline;
+}
+
+/* 小学館 markers. */
+.lookup-sheet [data-sc-dic_item],
+.lookup-sheet [data-sc-head2],
+.lookup-sheet [data-sc-meaning],
+.lookup-sheet [data-sc-tkw] {
+  display: block;
+  margin-top: 0.3em;
+}
+.lookup-sheet [data-sc-b] {
+  font-weight: bold;
+}
+.lookup-sheet [data-sc-gray] {
+  opacity: 0.65;
+}
+.lookup-sheet table[data-sc-使い分け] {
+  display: table;
+  margin: 0.4em 0;
+  border-collapse: collapse;
+  border: 1px solid rgb(128 128 128 / 0.5);
+}
+.lookup-sheet table[data-sc-使い分け] td,
+.lookup-sheet table[data-sc-使い分け] th {
+  padding: 0.2em 0.5em;
+  border: 1px solid rgb(128 128 128 / 0.35);
+}
