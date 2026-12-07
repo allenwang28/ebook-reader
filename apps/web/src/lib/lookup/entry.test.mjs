@@ -235,6 +235,21 @@ test('names last; collapsed only when another headword exists', async () => {
   assert.equal(primaryHeadword({ surface: '', headwords: [], names: [], kanji: [] }), undefined);
 });
 
+test('nameSurface is the matched name text, empty without names', async () => {
+  const name = rec('村上', 'むらかみ', ['surname']);
+  const e = await buildEntry('村', [hit('p', rec('村', 'むら', ['village']))], [hit('jmnedict-en', name, '村上')], []);
+  assert.equal(e.nameSurface, '村上');
+  const none = await buildEntry('村', [hit('p', rec('村', 'むら', ['village']))], [], []);
+  assert.equal(none.nameSurface, '');
+});
+
+test('records without a reading never merge across expressions', async () => {
+  const a = rec('猫', '', ['same']);
+  const b = rec('犬', '', ['same']);
+  const entry = await buildEntry('猫', [hit('p', a), hit('p', b, '猫')], [], []);
+  assert.deepEqual(entry.headwords.map((h) => h.expression).sort(), ['犬', '猫']);
+});
+
 test('kanji from kanjidic-en for distinct CJK characters of the primary headword', async () => {
   const k = (c) => [c, 'オン', 'くん', '', ['meaning ' + c], { strokes: '5' }];
   const kd = await open({ id: 'kanjidic-en', kind: 'kanji', entries: { 猫: { e: [k('猫')] }, 犬: { e: [k('犬')] } } });

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, tick } from 'svelte';
   import './lookup-sheet.css';
-  import type { Headword } from './entry.ts';
+  import type { Entry, Headword } from './entry.ts';
   import { morae, pitchHighs } from './pitch.ts';
   import { renderDefinitions, renderTags } from './render.ts';
   import type { TapResult } from './tap-controller.ts';
@@ -183,6 +183,11 @@
     }));
   }
 
+  /** Names matched more text than the word (L_name > L): show what they matched, e.g. 村上. */
+  function nameOutruns(e: Entry): boolean {
+    return !!e.nameSurface && [...e.nameSurface].length > [...e.surface].length;
+  }
+
   function kanjiStat(stats: Record<string, string>, key: string): string {
     return Object.hasOwn(stats, key) ? stats[key] : '';
   }
@@ -216,11 +221,11 @@
       </button>
     </div>
     <div class="lookup-sheet__body" style:order={1} bind:this={bodyEl}>
-      {#if result.kind === 'none'}
+      {#if result.kind === 'nodict'}
         <p class="lookup-sheet__message">{NO_DICTIONARY}</p>
       {:else if result.kind === 'outdated'}
         <p class="lookup-sheet__message">{OUTDATED}</p>
-      {:else}
+      {:else if result.kind === 'entry'}
         {#each result.entry.headwords as h}
           <section class="lookup-sheet__headword">
             <div class="lookup-sheet__line">
@@ -274,34 +279,40 @@
         {/each}
 
         {#if result.entry.names.length > 0}
-          <details class="lookup-sheet__dict" open={!result.entry.names[0].collapsed}>
-            <summary class="lookup-sheet__dname">Names ({result.entry.names.length})</summary>
-            {#each result.entry.names as h}
-              <section class="lookup-sheet__headword">
-                <div class="lookup-sheet__line">
-                  <span class="lookup-sheet__lemma lookup-sheet__lemma--small" lang="ja"
-                    >{h.expression}</span
-                  >
-                  {#if h.reading && h.reading !== h.expression}
-                    <span class="lookup-sheet__reading" lang="ja">{h.reading}</span>
-                  {/if}
-                </div>
-                {#each h.blocks as block}
-                  {#each block.records as record}
-                    {@const items = definitionItems(record)}
-                    <div class="lookup-sheet__record">
-                      {#if record[2]}
-                        <div use:mount={tags(record[2], block.tags)} />
-                      {/if}
-                      {#each items as item}
-                        <div use:mount={item} />
-                      {/each}
-                    </div>
+          <!-- Keyed per result so a disclosure the reader opened does not stay open on the next tap. -->
+          {#key result}
+            <details class="lookup-sheet__dict" open={!result.entry.names[0].collapsed}>
+              <summary class="lookup-sheet__dname">
+                {nameOutruns(result.entry) ? `Names · ${result.entry.nameSurface}` : 'Names'}
+                ({result.entry.names.length})
+              </summary>
+              {#each result.entry.names as h}
+                <section class="lookup-sheet__headword">
+                  <div class="lookup-sheet__line">
+                    <span class="lookup-sheet__lemma lookup-sheet__lemma--small" lang="ja"
+                      >{h.expression}</span
+                    >
+                    {#if h.reading && h.reading !== h.expression}
+                      <span class="lookup-sheet__reading" lang="ja">{h.reading}</span>
+                    {/if}
+                  </div>
+                  {#each h.blocks as block}
+                    {#each block.records as record}
+                      {@const items = definitionItems(record)}
+                      <div class="lookup-sheet__record">
+                        {#if record[2]}
+                          <div use:mount={tags(record[2], block.tags)} />
+                        {/if}
+                        {#each items as item}
+                          <div use:mount={item} />
+                        {/each}
+                      </div>
+                    {/each}
                   {/each}
-                {/each}
-              </section>
-            {/each}
-          </details>
+                </section>
+              {/each}
+            </details>
+          {/key}
         {/if}
 
         {#if result.entry.kanji.length > 0}
@@ -355,6 +366,11 @@
     top: 0;
     border-radius: 0 0 14px 14px;
     padding-top: env(safe-area-inset-top);
+  }
+
+  /* Top dock: the handle sits below the body, so give the headword room from the edge. */
+  .lookup-sheet--top .lookup-sheet__body {
+    padding-top: 0.75rem;
   }
 
   .lookup-sheet__handle {

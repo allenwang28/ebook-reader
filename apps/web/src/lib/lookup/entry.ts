@@ -34,6 +34,8 @@ export interface Headword {
 
 export interface Entry {
 	surface: string;
+	/** The text the names matched (longer than `surface` when a name outran the word). */
+	nameSurface: string;
 	headwords: Headword[];
 	names: Headword[];
 	kanji: KanjiRecord[];
@@ -114,7 +116,8 @@ function toUnits(hits: Hit[]): Unit[] {
 	for (const [packId, packHits] of byPack) {
 		const groups = new Map<string, Hit[]>();
 		for (const h of packHits) {
-			const key = canonicalReading(h.record) + '\u0000' + JSON.stringify(h.record[5]);
+			// Without a reading the expression is the key, so distinct words never merge.
+			const key = (canonicalReading(h.record) || h.record[0]) + '\u0000' + JSON.stringify(h.record[5]);
 			if (!groups.has(key)) groups.set(key, []);
 			groups.get(key)!.push(h);
 		}
@@ -297,5 +300,5 @@ export async function buildEntry(
 	for (const n of names) n.collapsed = headwords.length > 0;
 	const primary = headwords[0] ?? names[0];
 	const kanji = primary ? await kanjiOf(findPack(packs, 'kanjidic-en'), primary.expression) : [];
-	return { surface, headwords, names, kanji };
+	return { surface, nameSurface: nameHits[0]?.matched ?? '', headwords, names, kanji };
 }
