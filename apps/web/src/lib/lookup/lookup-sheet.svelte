@@ -4,6 +4,7 @@
   import type { Entry, Headword } from './entry.ts';
   import { morae, pitchHighs } from './pitch.ts';
   import { renderDefinitions, renderTags } from './render.ts';
+  import { savedWords, saveKey, toggleSave } from './saves.ts';
   import type { TapResult } from './tap-controller.ts';
   import type { TermRecord } from './types.ts';
 
@@ -191,6 +192,11 @@
   function kanjiStat(stats: Record<string, string>, key: string): string {
     return Object.hasOwn(stats, key) ? stats[key] : '';
   }
+
+  function onSave(h: Headword) {
+    if (result?.kind !== 'entry') return;
+    void toggleSave(h, result.context).catch(() => undefined);
+  }
 </script>
 
 <svelte:window on:keydown={onKeydown} />
@@ -227,6 +233,7 @@
         <p class="lookup-sheet__message">{OUTDATED}</p>
       {:else if result.kind === 'entry'}
         {#each result.entry.headwords as h}
+          {@const saved = $savedWords.has(saveKey(h.expression, h.reading))}
           <section class="lookup-sheet__headword">
             <div class="lookup-sheet__line">
               <span class="lookup-sheet__lemma" lang="ja">{h.expression}</span>
@@ -241,6 +248,16 @@
                   <span class="lookup-sheet__pnum">[{position}]</span>
                 </span>
               {/each}
+              <button
+                type="button"
+                class="lookup-sheet__save"
+                aria-pressed={saved}
+                aria-label="Save {h.expression}"
+                on:click|stopPropagation={() => onSave(h)}
+                on:pointerdown|stopPropagation
+              >
+                {saved ? '★ Saved' : '☆ Save'}
+              </button>
             </div>
             <div class="lookup-sheet__meta">
               {#if h.frequency}
@@ -424,6 +441,30 @@
     flex-wrap: wrap;
     align-items: flex-end;
     gap: 0.75rem;
+  }
+
+  .lookup-sheet__save {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 0.75rem;
+    border: 1px solid rgb(128 128 128 / 0.45);
+    border-radius: 999px;
+    background: transparent;
+    color: inherit;
+    font-size: 0.85rem;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .lookup-sheet__save[aria-pressed='true'] {
+    background: rgb(128 128 128 / 0.22);
+    border-color: currentColor;
+    font-weight: 600;
   }
 
   .lookup-sheet__lemma {
