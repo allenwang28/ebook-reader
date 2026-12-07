@@ -191,3 +191,42 @@ test('display order', async () => {
     'jitendex-en', 'reikai-ja', 'jmdict-en', 'jmnedict-en', 'alpha', 'zeta'
   ]);
 });
+
+test('concurrent gets of one shard share a single read', async () => {
+  const entries = { 猫: ENTRIES['猫'], 犬: ENTRIES['犬'] };
+  const pack = await open({ id: 'p', entries, shards: 16 });
+  const [x, y] = await Promise.all([pack.get('猫'), pack.get('猫')]);
+  assert.equal(pack.stats.shardReads, 1);
+  assert.equal(x, y);
+  await pack.get('猫');
+  assert.equal(pack.stats.shardReads, 1);
+});
+
+test('concurrent gets in one shard (single-shard pack) read once', async () => {
+  const pack = await open({ id: 'p', entries: { 猫: ENTRIES['猫'], 犬: ENTRIES['犬'] }, shards: 1 });
+  const [c, d] = await Promise.all([pack.get('猫'), pack.get('犬')]);
+  assert.ok(c && d);
+  assert.equal(pack.stats.shardReads, 1);
+});
+
+test('closing during a shared in-flight read: every waiter gets undefined, nothing cached', async () => {
+  const blob = await makeLookupZip({ id: 'p', entries: ENTRIES });
+  const sha = await sha256Of(blob);
+  const cache = new ShardCache();
+  const pack = await createPackReader(blob, sha, async () => undefined, cache);
+  const both = Promise.all([pack.get('猫'), pack.get('猫')]);
+  await pack.close();
+  assert.deepEqual(await both, [undefined, undefined]);
+  assert.equal(cache.get(ShardCache.key('p', sha, shardName(shardOf('猫', 16), 16))), undefined);
+});
+
+test('a failed shared read is dropped so the next get retries', async () => {
+  const blob = await makeLookupZip({ id: 'p', entries: ENTRIES });
+  const state = flaky(blob);
+  const sha = await sha256Of(blob);
+  const pack = await createPackReader(blob, sha, async () => undefined, new ShardCache());
+  state.fail = true;
+  assert.equal(await pack.get('猫'), undefined);
+  state.fail = false;
+  assert.ok(await pack.get('猫'));
+});

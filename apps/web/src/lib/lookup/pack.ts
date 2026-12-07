@@ -174,6 +174,8 @@ export async function createPackReader(
 	let current = zip;
 	let reopening: Promise<Opened | undefined> | undefined;
 	let closed = false;
+	// Shard reads in flight, so concurrent gets of one shard share a single zip read.
+	const pending = new Map<string, Promise<Record<string, ShardValue<unknown>> | undefined>>();
 
 	const reopenZip = (stale: Opened): Promise<Opened | undefined> => {
 		if (closed) return Promise.resolve(undefined);
@@ -231,15 +233,25 @@ export async function createPackReader(
 			const cacheKey = ShardCache.key(meta.id, sha256, name);
 			let shard = cache.get(cacheKey);
 			if (!shard) {
-				stats.shardReads += 1;
-				const text = await readShard(name);
-				if (text === undefined || closed) return undefined;
-				try {
-					shard = JSON.parse(text) as Record<string, ShardValue<unknown>>;
-				} catch {
-					return undefined;
+				let load = pending.get(cacheKey);
+				if (!load) {
+					load = (async () => {
+						stats.shardReads += 1;
+						const text = await readShard(name);
+						if (text === undefined || closed) return undefined;
+						let parsed: Record<string, ShardValue<unknown>>;
+						try {
+							parsed = JSON.parse(text) as Record<string, ShardValue<unknown>>;
+						} catch {
+							return undefined;
+						}
+						cache.set(cacheKey, meta.id, sha256, text.length, parsed);
+						return parsed;
+					})().finally(() => pending.delete(cacheKey));
+					pending.set(cacheKey, load);
 				}
-				cache.set(cacheKey, meta.id, sha256, text.length, shard);
+				shard = await load;
+				if (!shard || closed) return undefined;
 			}
 			return Object.hasOwn(shard, key) ? shard[key] : undefined;
 		},

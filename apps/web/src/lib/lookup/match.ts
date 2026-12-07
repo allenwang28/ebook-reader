@@ -3,6 +3,7 @@ import { deinflect, katakanaToHiragana, rulesMask } from './deinflect.ts';
 import type { Candidate } from './deinflect.ts';
 import { canonicalReading } from './entry.ts';
 import type { Hit } from './entry.ts';
+import { isBlankChar } from './scan.ts';
 import type { OpenPack, ShardValue, TermRecord } from './types.ts';
 
 export const NAMES_PACK_ID = 'jmnedict-en';
@@ -23,12 +24,30 @@ function accepts(cand: Candidate, record: TermRecord): boolean {
 	return cand.type === 0 || (rulesMask(record[3]) & cand.type) !== 0;
 }
 
+/** One `pack.get` per pack and key within a matchText call. */
+type Getter = (pack: OpenPack, key: string) => Promise<ShardValue<TermRecord> | undefined>;
+
+function memoGetter(): Getter {
+	const memo = new Map<OpenPack, Map<string, Promise<ShardValue<TermRecord> | undefined>>>();
+	return (pack, key) => {
+		let perPack = memo.get(pack);
+		if (!perPack) memo.set(pack, (perPack = new Map()));
+		let found = perPack.get(key);
+		if (!found) {
+			found = pack.get(key) as Promise<ShardValue<TermRecord> | undefined>;
+			perPack.set(key, found);
+		}
+		return found;
+	};
+}
+
 async function hitsForKey(
+	get: Getter,
 	pack: OpenPack,
 	cand: Candidate,
 	exact: boolean
 ): Promise<Hit[]> {
-	const value = (await pack.get(cand.text)) as ShardValue<TermRecord> | undefined;
+	const value = await get(pack, cand.text);
 	if (!value) return [];
 	const make = (record: TermRecord): Hit => ({
 		packId: pack.meta.id,
@@ -39,13 +58,13 @@ async function hitsForKey(
 	});
 	const hits = (value.e ?? []).filter((r) => accepts(cand, r)).map(make);
 	const viaReading = (value.r ?? []).map(async (target) => {
-		const t = (await pack.get(target)) as ShardValue<TermRecord> | undefined;
+		const t = await get(pack, target);
 		return (t?.e ?? [])
 			.filter((r) => canonicalReading(r) === cand.text && accepts(cand, r))
 			.map(make);
 	});
 	const viaRedirect = (value.x ?? []).map(async (target) => {
-		const t = (await pack.get(target)) as ShardValue<TermRecord> | undefined;
+		const t = await get(pack, target);
 		return (t?.e ?? []).filter((r) => accepts(cand, r)).map(make);
 	});
 	const rest = await Promise.all([...viaReading, ...viaRedirect]);
@@ -61,29 +80,33 @@ async function hitsForKey(
 	return hits;
 }
 
-async function hitsForCandidates(packs: OpenPack[], cands: Candidate[], exactOnlyOriginal: boolean) {
+async function hitsForCandidates(get: Getter, packs: OpenPack[], cands: Candidate[], exactOnlyOriginal: boolean) {
 	const lists = await Promise.all(
 		packs.flatMap((pack) =>
-			cands.map((c) => hitsForKey(pack, c, exactOnlyOriginal && c.reasons.length === 0))
+			cands.map((c) => hitsForKey(get, pack, c, exactOnlyOriginal && c.reasons.length === 0))
 		)
 	);
 	return lists.flat();
 }
 
-async function primaryAt(prefix: string, packs: OpenPack[]): Promise<Hit[]> {
-	const hits = await hitsForCandidates(packs, deinflect(prefix), true);
+async function primaryAt(get: Getter, prefix: string, packs: OpenPack[]): Promise<Hit[]> {
+	const hits = await hitsForCandidates(get, packs, deinflect(prefix), true);
 	if (hits.length || !KATAKANA.test(prefix)) return hits;
 	const hira = katakanaToHiragana(prefix);
-	return hitsForCandidates(packs, deinflect(hira), false);
+	return hitsForCandidates(get, packs, deinflect(hira), false);
 }
 
-function nameAt(prefix: string, packs: OpenPack[]): Promise<Hit[]> {
-	return hitsForCandidates(packs, [{ text: prefix, type: 0, reasons: [] }], true);
+function nameAt(get: Getter, prefix: string, packs: OpenPack[]): Promise<Hit[]> {
+	return hitsForCandidates(get, packs, [{ text: prefix, type: 0, reasons: [] }], true);
 }
 
 /** `text` is up to 16 code points starting at the tapped character. Null when no pack matched. */
 export async function matchText(text: string, packs: OpenPack[]): Promise<Match | null> {
-	const chars = [...text].slice(0, MAX_SCAN);
+	// No dictionary key contains punctuation or whitespace, so nothing past the first blank can match.
+	const scanned = [...text].slice(0, MAX_SCAN);
+	const blank = scanned.findIndex(isBlankChar);
+	const chars = blank < 0 ? scanned : scanned.slice(0, blank);
+	const get = memoGetter();
 	const terms = packs.filter((p) => p.meta.kind === 'terms');
 	const main = terms.filter((p) => p.meta.id !== NAMES_PACK_ID);
 	const names = terms.filter((p) => p.meta.id === NAMES_PACK_ID);
@@ -95,10 +118,10 @@ export async function matchText(text: string, packs: OpenPack[]): Promise<Match 
 	const lengths = (max: number) => Array.from({ length: max }, (_, i) => max - i);
 	const [primary, named] = await Promise.all([
 		Promise.all(
-			lengths(mainMax).map(async (len) => ({ len, hits: await primaryAt(chars.slice(0, len).join(''), main) }))
+			lengths(mainMax).map(async (len) => ({ len, hits: await primaryAt(get, chars.slice(0, len).join(''), main) }))
 		),
 		Promise.all(
-			lengths(namesMax).map(async (len) => ({ len, hits: await nameAt(chars.slice(0, len).join(''), names) }))
+			lengths(namesMax).map(async (len) => ({ len, hits: await nameAt(get, chars.slice(0, len).join(''), names) }))
 		)
 	]);
 	const best = primary.find((p) => p.hits.length > 0);
