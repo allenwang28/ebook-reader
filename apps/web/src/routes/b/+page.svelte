@@ -473,7 +473,7 @@
   );
 
   const replicator$ = executeReplicate$.pipe(
-    auditTime(60000),
+    auditTime(10000),
     switchMap(() => executeReplication()),
     reduceToEmptyString()
   );
