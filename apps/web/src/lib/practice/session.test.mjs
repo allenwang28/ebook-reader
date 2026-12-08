@@ -96,3 +96,16 @@ test('a suspended word in learning no longer counts as a repeat', () => {
 	assert.equal(current(st.s), null);
 	assert.deepEqual(progress(st.s), { done: 1, total: 1, repeats: 0 });
 });
+
+test('undoing the first review on the day’s last new slot gives the slot back and the word comes first', () => {
+	const words = Array.from({ length: 12 }, (_, i) => mkWord('n' + String(i).padStart(2, '0')));
+	const st = begin(rowsOf(...words));
+	for (let i = 0; i < 9; i++) grade(st, 4);
+	const last = grade(st, 4, 'tenth'); // the 10th new word of the day
+	assert.equal(current(st.s), null, 'cap reached');
+	st.rows = withItem(st.rows, last, { kind: 'undo', target: 'tenth', at: st.t + 1 });
+	st.s = afterUndo(st.s, st.rows, st.t + 1);
+	assert.equal(current(st.s)?.key, last);
+	assert.equal(grade(st, 4), last);
+	assert.equal(current(st.s), null);
+});
