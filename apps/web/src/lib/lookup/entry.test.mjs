@@ -331,3 +331,39 @@ test('buildEntry resolves cross-refs too', async () => {
   const entry = await buildEntry('逝鳩', [hit('reikai-ja', r)], [], packs);
   assert.equal(entry.headwords[0].blocks[0].crossRefs[0].target, 'はと');
 });
+
+async function kanaSavedPacks() {
+  return [
+    await open({
+      id: 'reikai-ja',
+      entries: {
+        // the word is keyed under kanji here; a homophone shares the reading but not the rules
+        '歩宵': { e: [rec('歩宵', 'ぽよい', ['kanji adj mono'], { rules: 'adj-i' })] },
+        // another spelling of the same word: same text, shown once
+        '保宵': { e: [rec('保宵', 'ぽよい', ['kanji adj mono'], { rules: 'adj-i' })] },
+        '帆代': { e: [rec('帆代', 'ぽよい', ['homophone noun mono'], { rules: 'n' })] },
+        'ぽよい': { r: ['歩宵', '保宵', '帆代'] }
+      }
+    }),
+    await open({
+      id: 'jitendex-en',
+      entries: { 'ぽよい': { e: [rec('ぽよい', '', ['kana adj en'], { rules: 'adj-i' })] } }
+    })
+  ];
+}
+
+test('lookupExact keeps the kanji-keyed 例解 record of a kana-saved word, not homophones', async () => {
+  const h = await lookupExact('ぽよい', 'ぽよい', await kanaSavedPacks());
+  assert.equal(h.expression, 'ぽよい');
+  assert.deepEqual(defsOf(h), { 'reikai-ja': ['kanji adj mono'], 'jitendex-en': ['kana adj en'] });
+});
+
+test('lookupExact on a katakana-saved word matches hiragana readings', async () => {
+  const h = await lookupExact('ポヨイ', 'ポヨイ', await kanaSavedPacks());
+  assert.deepEqual(defsOf(h), { 'reikai-ja': ['kanji adj mono'], 'jitendex-en': ['kana adj en'] });
+});
+
+test('a kanji-keyed record needs a rule-sharing match in another pack', async () => {
+  const [reikai] = await kanaSavedPacks();
+  assert.equal(await lookupExact('ぽよい', 'ぽよい', [reikai]), null);
+});

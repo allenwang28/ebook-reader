@@ -271,28 +271,50 @@ export async function lookupExact(
 	reading: string,
 	packs: OpenPack[]
 ): Promise<Headword | null> {
-	const want = reading || (KANA_ONLY.test(expression) ? expression : '');
+	const kanaOnly = KANA_ONLY.test(expression);
+	const want = reading || (kanaOnly ? expression : '');
 	const wantKana = katakanaToHiragana(want);
 	const readingMatches = (r: TermRecord) => katakanaToHiragana(canonicalReading(r)) === wantKana;
 	const get = memoGetter();
 	const terms = packs.filter((p) => p.meta.kind === 'terms' && p.meta.id !== NAMES_PACK_ID);
 	const found = await Promise.all(
 		terms.map(async (pack) => {
+			const id = pack.meta.id;
 			const byExpression = (await hitsForKey(get, pack, exactly(expression), true))
 				.map((h) => h.record)
 				.filter((r) => r[0] === expression && (!want || readingMatches(r)));
-			if (byExpression.length || !want) return [pack.meta.id, byExpression] as const;
-			const byReading = (await hitsForKey(get, pack, exactly(want), true))
+			const none: TermRecord[] = [];
+			if (byExpression.length || !want) return { id, records: byExpression, kanji: none };
+			const atReading = (await hitsForKey(get, pack, exactly(wantKana), true))
 				.map((h) => h.record)
-				.filter(
-					(r) =>
-						readingMatches(r) && (r[0] === expression || (KANA_ONLY.test(r[0]) && r[0] === want))
-				);
-			return [pack.meta.id, byReading] as const;
+				.filter(readingMatches);
+			const records = atReading.filter(
+				(r) =>
+					r[0] === expression || (KANA_ONLY.test(r[0]) && katakanaToHiragana(r[0]) === wantKana)
+			);
+			// Kept aside: other spellings of a kana-saved word, for the check below.
+			const kanji = kanaOnly ? atReading.filter((r) => !records.includes(r)) : [];
+			return { id, records, kanji };
 		})
 	);
+	// A kana-saved word that one pack keys under kanji (例解 often does): keep that pack's
+	// record when it shares a rule token with a match in another pack, as buildEntry merges
+	// it under the kana headword. Unrelated homophones share no rules and stay out, and
+	// spellings with the same text are shown once.
+	const matchedRules = found.map((f) => f.records.flatMap((r) => ruleTokens(r[3])));
+	for (const f of found) {
+		if (!f.kanji.length) continue;
+		const rules = new Set(matchedRules.filter((_, i) => found[i] !== f).flat());
+		const texts = new Set(f.records.map((r) => JSON.stringify(r[5])));
+		for (const r of f.kanji) {
+			const text = JSON.stringify(r[5]);
+			if (texts.has(text) || !ruleTokens(r[3]).some((t) => rules.has(t))) continue;
+			texts.add(text);
+			f.records.push(r);
+		}
+	}
 	const byPack = new Map<string, TermRecord[]>();
-	for (const [id, records] of found) if (records.length) byPack.set(id, distinct(records));
+	for (const { id, records } of found) if (records.length) byPack.set(id, distinct(records));
 	if (byPack.has('jitendex-en')) byPack.delete('jmdict-en');
 	if (!byPack.size) return null;
 	const [blocks, frequency, pitches] = await Promise.all([
