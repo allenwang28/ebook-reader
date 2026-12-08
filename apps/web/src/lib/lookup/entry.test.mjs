@@ -258,3 +258,76 @@ test('kanji from kanjidic-en for distinct CJK characters of the primary headword
   const none = await buildEntry('ねこ', [hit('p', rec('ねこ', '', ['x']))], [], [kd]);
   assert.deepEqual(none.kanji, []);
 });
+
+// --- lookupExact ---------------------------------------------------------------------------
+import { lookupExact } from './entry.ts';
+import { pureCrossref } from './test-crossref.mjs';
+
+async function exactPacks() {
+  return [
+    await open({
+      id: 'reikai-ja',
+      entries: {
+        // only reachable through its reading: the kana headword
+        'ぴよる': { e: [rec('ぴよる', '', ['kana mono'])] },
+        '鳩': { e: [rec('鳩', 'はと', ['bird mono']), rec('鳩', 'きゅう', ['other reading mono'])] },
+        '逝鳩': { e: [rec('逝鳩', 'ゆきばと', pureCrossref('逝鳩', 'はと'), { seq: 7 })] },
+        'はと': { r: ['鳩'] }
+      }
+    }),
+    await open({
+      id: 'jitendex-en',
+      entries: {
+        '鴨鳩': { e: [rec('鴨鳩', 'ぴよる', ['kanji en'])] },
+        'ぴよる': { r: ['鴨鳩', '雛'] },
+        '雛': { e: [rec('雛', 'ぴよる', ['homophone en'])] },
+        '鳩': { e: [rec('鳩', 'はと', ['pigeon']), rec('鳩', 'はと', ['pigeon'])] },
+        'ねこ': { e: [rec('ねこ', '', ['cat kana'])] }
+      }
+    }),
+    await open({ id: 'jmdict-en', entries: { '鳩': { e: [rec('鳩', 'はと', ['pigeon jmdict'])] } } }),
+    await open({ id: 'jmnedict-en', entries: { '鳩': { e: [rec('鳩', 'はと', ['a name'])] } } }),
+    await open({ id: 'nhk-pitch', kind: 'meta', entries: { '鳩': { e: [pitch('鳩', 'ハト', [1])] } } })
+  ];
+}
+const defsOf = (h) => Object.fromEntries(h.blocks.map((b) => [b.packId, b.records.map((r) => r[5][0])]));
+
+test('lookupExact keeps only the exact (expression, reading)', async () => {
+  const h = await lookupExact('鳩', 'はと', await exactPacks());
+  assert.equal(h.expression, '鳩');
+  assert.equal(h.reading, 'はと');
+  assert.deepEqual(defsOf(h), { 'reikai-ja': ['bird mono'], 'jitendex-en': ['pigeon'] });
+  assert.deepEqual(h.pitches, [1]);
+  assert.equal(h.isName, false);
+});
+
+test('lookupExact finds a record only reachable through the reading, never homophones', async () => {
+  const h = await lookupExact('鴨鳩', 'ぴよる', await exactPacks());
+  assert.equal(h.expression, '鴨鳩');
+  assert.deepEqual(defsOf(h), { 'reikai-ja': ['kana mono'], 'jitendex-en': ['kanji en'] });
+});
+
+test('lookupExact with an empty reading on a kana-only word', async () => {
+  const h = await lookupExact('ねこ', '', await exactPacks());
+  assert.equal(h.expression, 'ねこ');
+  assert.deepEqual(defsOf(h), { 'jitendex-en': ['cat kana'] });
+  assert.equal(await lookupExact('無い', '', await exactPacks()), null);
+});
+
+test('lookupExact follows a cross-ref one hop', async () => {
+  const h = await lookupExact('逝鳩', 'ゆきばと', await exactPacks());
+  const [block] = h.blocks;
+  assert.equal(block.packId, 'reikai-ja');
+  assert.equal(block.crossRefs.length, 1);
+  const [ref] = block.crossRefs;
+  assert.equal(ref.recordIndex, 0);
+  assert.equal(ref.target, 'はと');
+  assert.deepEqual(ref.records.map((r) => r[5][0]), ['bird mono']);
+});
+
+test('buildEntry resolves cross-refs too', async () => {
+  const packs = await exactPacks();
+  const r = rec('逝鳩', 'ゆきばと', pureCrossref('逝鳩', 'はと'));
+  const entry = await buildEntry('逝鳩', [hit('reikai-ja', r)], [], packs);
+  assert.equal(entry.headwords[0].blocks[0].crossRefs[0].target, 'はと');
+});

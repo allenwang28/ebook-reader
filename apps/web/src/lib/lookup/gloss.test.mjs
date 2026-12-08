@@ -124,3 +124,37 @@ test('glossFor order and pack ids', () => {
 		{ dictionary: 'jitendex-en', text: 'to try' }
 	]);
 });
+
+test('attribution lines are skipped', () => {
+	const defs = sc([
+		{ tag: 'div', content: 'a meaning' },
+		{ tag: 'div', data: { content: 'attribution' }, content: 'Credits | Sources' }
+	]);
+	assert.equal(definitionText(defs), 'a meaning');
+});
+
+test('glossFor appends cross-ref targets after the cross-ref record', () => {
+	const ref = term('ほげる', 'ほげる', ['⇨ ふがる'], 1);
+	const target = term('ふがる', 'ふがる', ['the real meaning'], 2);
+	const h = {
+		expression: 'ほげる',
+		reading: 'ほげる',
+		reasons: [],
+		exact: true,
+		frequency: null,
+		pitches: [],
+		isName: false,
+		collapsed: false,
+		blocks: [
+			{
+				packId: 'mono',
+				title: 'Mono',
+				revision: '1',
+				tags: {},
+				records: [ref],
+				crossRefs: [{ recordIndex: 0, target: 'ふがる', records: [target] }]
+			}
+		]
+	};
+	assert.deepEqual(glossFor(h), [{ dictionary: 'mono', text: '⇨ ふがる\nthe real meaning' }]);
+});

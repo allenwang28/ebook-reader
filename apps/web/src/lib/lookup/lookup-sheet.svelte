@@ -1,6 +1,8 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, tick } from 'svelte';
   import './lookup-sheet.css';
+  import DictionaryBlocks from './dictionary-blocks.svelte';
+  import { mount } from './mount.ts';
   import type { Entry, Headword } from './entry.ts';
   import { morae, pitchHighs } from './pitch.ts';
   import { renderDefinitions, renderTags } from './render.ts';
@@ -130,24 +132,6 @@
     if (result && e.key === 'Escape') close();
   }
 
-  const PACK_LABELS: Record<string, string> = {
-    'jitendex-en': 'Jitendex',
-    'reikai-ja': '小学館例解学習国語',
-    'jmdict-en': 'JMdict',
-    'jmnedict-en': 'JMnedict'
-  };
-
-  function packLabel(block: { packId: string; title: string }): string {
-    return Object.hasOwn(PACK_LABELS, block.packId) ? PACK_LABELS[block.packId] : block.title;
-  }
-
-  /** Appends DOM nodes built by render.ts (never via innerHTML). */
-  function mount(el: HTMLElement, nodes: unknown[]) {
-    const set = (n: unknown[]) => el.replaceChildren(...(n as Node[]));
-    set(nodes);
-    return { update: set };
-  }
-
   /** One item per definition (a structured-content definition may render to several nodes). */
   function definitionItems(record: TermRecord): Node[][] {
     return record[5]
@@ -270,28 +254,7 @@
                 {result.entry.surface} ← {h.expression} · {h.reasons.join(' · ')}
               </div>
             {/if}
-            {#each h.blocks as block}
-              <div class="lookup-sheet__dict">
-                <div class="lookup-sheet__dname">{packLabel(block)}</div>
-                {#each block.records as record}
-                  {@const items = definitionItems(record)}
-                  <div class="lookup-sheet__record">
-                    {#if record[2]}
-                      <div use:mount={tags(record[2], block.tags)} />
-                    {/if}
-                    {#if items.length === 1}
-                      <div use:mount={items[0]} />
-                    {:else}
-                      <ol>
-                        {#each items as item}
-                          <li use:mount={item} />
-                        {/each}
-                      </ol>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-            {/each}
+            <DictionaryBlocks blocks={h.blocks} />
           </section>
         {/each}
 
@@ -515,26 +478,8 @@
     opacity: 0.8;
   }
 
-  .lookup-sheet__dict {
-    margin-top: 0.75rem;
-    padding-top: 0.5rem;
-    border-top: 1px solid rgb(128 128 128 / 0.35);
-  }
-
-  .lookup-sheet__dname {
-    margin-bottom: 0.25rem;
-    font-size: 0.7rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    opacity: 0.65;
-  }
-
   summary.lookup-sheet__dname {
     cursor: pointer;
-  }
-
-  .lookup-sheet__record + .lookup-sheet__record {
-    margin-top: 0.4rem;
   }
 
   .lookup-sheet__kanji {

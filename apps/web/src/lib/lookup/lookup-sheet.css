@@ -77,3 +77,28 @@
   padding: 0.2em 0.5em;
   border: 1px solid rgb(128 128 128 / 0.35);
 }
+
+/* Dictionary blocks (lookup sheet and practice card). */
+.lookup-sheet__dict {
+  margin-top: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid rgb(128 128 128 / 0.35);
+}
+.lookup-sheet__dname {
+  margin-bottom: 0.25rem;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.65;
+}
+.lookup-sheet__record + .lookup-sheet__record,
+.lookup-sheet__xref {
+  margin-top: 0.4rem;
+}
+.lookup-sheet__xref {
+  padding-left: 0.75rem;
+  border-left: 2px solid rgb(128 128 128 / 0.35);
+}
+.lookup-sheet__xref-word {
+  font-weight: 600;
+}

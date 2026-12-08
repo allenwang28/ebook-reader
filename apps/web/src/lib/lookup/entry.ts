@@ -1,7 +1,12 @@
 // Entry model: groups lookup hits into headwords and attaches frequency, pitch and kanji.
 
 import { katakanaToHiragana } from './deinflect.ts';
+import { crossrefTarget } from './crossref.ts';
+import { hitsForKey, memoGetter, NAMES_PACK_ID, type Getter } from './match.ts';
+import { canonicalReading, KANA_ONLY } from './reading.ts';
 import type { KanjiRecord, MetaRecord, OpenPack, TermRecord } from './types.ts';
+
+export { canonicalReading } from './reading.ts';
 
 export interface Hit {
 	packId: string;
@@ -17,6 +22,14 @@ export interface Block {
 	title: string;
 	revision: string;
 	tags: Record<string, [string, string]>;
+	records: TermRecord[];
+	/** Records that only point at another word, with that word's records from the same pack. */
+	crossRefs?: CrossRef[];
+}
+
+export interface CrossRef {
+	recordIndex: number;
+	target: string;
 	records: TermRecord[];
 }
 
@@ -44,7 +57,6 @@ export interface Entry {
 const PACK_ORDER = ['jitendex-en', 'reikai-ja', 'jmdict-en', 'jmnedict-en'];
 /** Display order of a headword's blocks: the Japanese dictionary reads first, then the English ones. */
 const BLOCK_ORDER = ['reikai-ja', ...PACK_ORDER.filter((id) => id !== 'reikai-ja')];
-const KANA_ONLY = /^[ぁ-ゟ゠-ヿ]+$/;
 const HAN = /\p{Script=Han}/u;
 
 const packRank = (id: string): number => {
@@ -59,12 +71,6 @@ const blockRank = (id: string): number => {
 };
 const compareBlocks = (a: string, b: string): number =>
 	blockRank(a) - blockRank(b) || (a < b ? -1 : a > b ? 1 : 0);
-
-/** The record's reading, or its expression when it has no reading and is all kana. */
-export function canonicalReading(r: TermRecord): string {
-	if (r[1]) return r[1];
-	return KANA_ONLY.test(r[0]) ? r[0] : '';
-}
 
 export function primaryHeadword(e: Entry): Headword | undefined {
 	return e.headwords[0] ?? e.names[0];
@@ -203,6 +209,110 @@ async function pitchesOf(pack: OpenPack | undefined, expression: string, reading
 	return out;
 }
 
+const CROSSREF_PACK = 'reikai-ja';
+const exactly = (text: string) => ({ text, type: 0, reasons: [] as string[] });
+
+/** Distinct definitions only: packs repeat a body under several keys. */
+function distinct(records: TermRecord[]): TermRecord[] {
+	const seen = new Set<string>();
+	return records.filter((r) => {
+		const key = r[0] + '\u0000' + r[1] + '\u0000' + JSON.stringify(r[5]);
+		return !seen.has(key) && !!seen.add(key);
+	});
+}
+
+/** One hop: the target's records are shown as they are, even if they are cross-refs too. */
+async function crossRefsOf(
+	pack: OpenPack | undefined,
+	records: TermRecord[],
+	get: Getter
+): Promise<CrossRef[] | undefined> {
+	if (!pack || pack.meta.id !== CROSSREF_PACK) return undefined;
+	const found = await Promise.all(
+		records.map(async (record, recordIndex) => {
+			const target = crossrefTarget(record[5]);
+			if (!target) return null;
+			const hits = await hitsForKey(get, pack, exactly(target), true);
+			return { recordIndex, target, records: distinct(hits.map((h) => h.record)) };
+		})
+	);
+	const refs = found.filter((x): x is CrossRef => x !== null && x.records.length > 0);
+	return refs.length ? refs : undefined;
+}
+
+/** Blocks in display order, records by score, with cross-refs resolved. */
+function makeBlocks(byPack: Map<string, TermRecord[]>, packs: OpenPack[], get: Getter): Promise<Block[]> {
+	return Promise.all(
+		[...byPack.keys()].sort(compareBlocks).map(async (packId) => {
+			const pack = findPack(packs, packId);
+			const ranked = byPack.get(packId)!.map((r, i) => [r, i] as const);
+			ranked.sort((a, b) => b[0][4] - a[0][4] || a[1] - b[1]);
+			const records = ranked.map((x) => x[0]);
+			const block: Block = {
+				packId,
+				title: pack?.meta.title ?? packId,
+				revision: pack?.meta.revision ?? '',
+				tags: pack?.tags ?? {},
+				records
+			};
+			const crossRefs = await crossRefsOf(pack, records, get);
+			if (crossRefs) block.crossRefs = crossRefs;
+			return block;
+		})
+	);
+}
+
+/**
+ * The headword for exactly (expression, reading), as saved: no deinflection, and the
+ * expression is never swapped for another form. Null when no pack has the word.
+ */
+export async function lookupExact(
+	expression: string,
+	reading: string,
+	packs: OpenPack[]
+): Promise<Headword | null> {
+	const want = reading || (KANA_ONLY.test(expression) ? expression : '');
+	const wantKana = katakanaToHiragana(want);
+	const readingMatches = (r: TermRecord) => katakanaToHiragana(canonicalReading(r)) === wantKana;
+	const get = memoGetter();
+	const terms = packs.filter((p) => p.meta.kind === 'terms' && p.meta.id !== NAMES_PACK_ID);
+	const found = await Promise.all(
+		terms.map(async (pack) => {
+			const byExpression = (await hitsForKey(get, pack, exactly(expression), true))
+				.map((h) => h.record)
+				.filter((r) => r[0] === expression && (!want || readingMatches(r)));
+			if (byExpression.length || !want) return [pack.meta.id, byExpression] as const;
+			const byReading = (await hitsForKey(get, pack, exactly(want), true))
+				.map((h) => h.record)
+				.filter(
+					(r) =>
+						readingMatches(r) && (r[0] === expression || (KANA_ONLY.test(r[0]) && r[0] === want))
+				);
+			return [pack.meta.id, byReading] as const;
+		})
+	);
+	const byPack = new Map<string, TermRecord[]>();
+	for (const [id, records] of found) if (records.length) byPack.set(id, distinct(records));
+	if (byPack.has('jitendex-en')) byPack.delete('jmdict-en');
+	if (!byPack.size) return null;
+	const [blocks, frequency, pitches] = await Promise.all([
+		makeBlocks(byPack, packs, get),
+		frequencyOf(findPack(packs, 'jpdb-freq'), expression, want),
+		pitchesOf(findPack(packs, 'nhk-pitch'), expression, want)
+	]);
+	return {
+		expression,
+		reading,
+		reasons: [],
+		exact: true,
+		frequency,
+		pitches,
+		blocks,
+		isName: false,
+		collapsed: false
+	};
+}
+
 interface Built {
 	headword: Headword;
 	topScore: number;
@@ -222,6 +332,7 @@ async function buildHeadwords(
 	}
 	const freqPack = findPack(packs, 'jpdb-freq');
 	const pitchPack = findPack(packs, 'nhk-pitch');
+	const get = memoGetter();
 	return Promise.all(
 		[...groups.values()].map(async (g) => {
 			const byPack = new Map<string, TermRecord[]>();
@@ -233,20 +344,9 @@ async function buildHeadwords(
 			// Headword ranking still follows the pack rank; only the displayed blocks put Japanese first.
 			const topPack = [...byPack.keys()].sort(comparePacks)[0] ?? '';
 			const topScore = Math.max(0, ...(byPack.get(topPack) ?? []).map((r) => r[4]));
-			const blocks: Block[] = [...byPack.keys()].sort(compareBlocks).map((packId) => {
-				const pack = findPack(packs, packId);
-				const records = byPack.get(packId)!.map((r, i) => [r, i] as const);
-				records.sort((a, b) => b[0][4] - a[0][4] || a[1] - b[1]);
-				return {
-					packId,
-					title: pack?.meta.title ?? packId,
-					revision: pack?.meta.revision ?? '',
-					tags: pack?.tags ?? {},
-					records: records.map((x) => x[0])
-				};
-			});
 			const rep = g.units.find((u) => u.exact) ?? g.units[0];
-			const [frequency, pitches] = await Promise.all([
+			const [blocks, frequency, pitches] = await Promise.all([
+				makeBlocks(byPack, packs, get),
 				frequencyOf(freqPack, g.expression, g.reading),
 				pitchesOf(pitchPack, g.expression, g.reading)
 			]);

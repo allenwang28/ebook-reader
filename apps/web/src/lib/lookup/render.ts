@@ -59,11 +59,16 @@ function setAttr(el: MiniEl, name: string, value: string): void {
 	}
 }
 
+/** The credit line some packs append to every entry. */
+const isAttribution = (node: Record<string, unknown>) =>
+	isObj(node.data) && node.data.content === 'attribution';
+
 function renderNode(node: unknown, doc: MiniDoc, depth: number): unknown[] {
 	if (depth > MAX_DEPTH) return [];
 	if (typeof node === 'string') return [doc.createTextNode(node)];
 	if (Array.isArray(node)) return node.flatMap((n) => renderNode(n, doc, depth + 1));
 	if (!isObj(node) || typeof node.tag !== 'string') return [];
+	if (isAttribution(node)) return [];
 	const tag = node.tag === 'a' ? 'span' : node.tag;
 	if (node.tag === 'img') return [];
 	if (!ALLOWED_TAGS.has(tag)) return renderNode(node.content, doc, depth + 1);

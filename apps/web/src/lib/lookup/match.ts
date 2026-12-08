@@ -1,7 +1,7 @@
 // Finds the dictionary words at the start of a text: longest match across non-name packs, plus names.
 import { deinflect, katakanaToHiragana, rulesMask } from './deinflect.ts';
 import type { Candidate } from './deinflect.ts';
-import { canonicalReading } from './entry.ts';
+import { canonicalReading } from './reading.ts';
 import type { Hit } from './entry.ts';
 import type { OpenPack, ShardValue, TermRecord } from './types.ts';
 
@@ -24,9 +24,9 @@ function accepts(cand: Candidate, record: TermRecord): boolean {
 }
 
 /** One `pack.get` per pack and key within a matchText call. */
-type Getter = (pack: OpenPack, key: string) => Promise<ShardValue<TermRecord> | undefined>;
+export type Getter = (pack: OpenPack, key: string) => Promise<ShardValue<TermRecord> | undefined>;
 
-function memoGetter(): Getter {
+export function memoGetter(): Getter {
 	const memo = new Map<OpenPack, Map<string, Promise<ShardValue<TermRecord> | undefined>>>();
 	return (pack, key) => {
 		let perPack = memo.get(pack);
@@ -40,7 +40,7 @@ function memoGetter(): Getter {
 	};
 }
 
-async function hitsForKey(
+export async function hitsForKey(
 	get: Getter,
 	pack: OpenPack,
 	cand: Candidate,

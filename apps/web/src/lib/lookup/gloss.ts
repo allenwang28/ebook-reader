@@ -29,6 +29,7 @@ function walk(node: unknown, out: string[], depth: number, row?: { cells: number
 		return;
 	}
 	if (!isObj(node) || typeof node.tag !== 'string') return;
+	if (isObj(node.data) && node.data.content === 'attribution') return;
 	const { tag } = node;
 	if (tag === 'rt' || tag === 'rp' || tag === 'img') return;
 	if (tag === 'br') {
@@ -86,7 +87,12 @@ export function glossFor(h: Headword): { dictionary: string; text: string }[] {
 	const out: { dictionary: string; text: string }[] = [];
 	for (const block of h.blocks) {
 		const text = block.records
-			.map((r) => definitionText(r[5]))
+			.flatMap((r, i) => [
+				definitionText(r[5]),
+				...(block.crossRefs ?? [])
+					.filter((x) => x.recordIndex === i)
+					.flatMap((x) => x.records.map((t) => definitionText(t[5])))
+			])
 			.filter((t) => t !== '')
 			.join('\n');
 		if (text) out.push({ dictionary: block.packId, text });

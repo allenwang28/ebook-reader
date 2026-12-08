@@ -148,3 +148,11 @@ test('unsafe quoted listStyleType and oversized numbers are rejected', () => {
   const [k] = render({ tag: 'span', style: { fontSize: '999%', marginLeft: '1.5em' }, content: 'x' });
   assert.equal(k.attrs.style, 'font-size:999%;margin-left:1.5em');
 });
+
+test('attribution lines are skipped', () => {
+  const out = render([
+    { tag: 'div', content: 'a meaning' },
+    { tag: 'div', data: { content: 'attribution' }, content: 'Credits | Sources' }
+  ]);
+  assert.equal(out.map(textOf).join(''), 'a meaning');
+});
