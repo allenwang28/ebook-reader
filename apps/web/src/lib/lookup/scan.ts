@@ -14,9 +14,9 @@ export const BLOCK_TAGS = new Set([
   'P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'TD', 'TH', 'SECTION',
   'ARTICLE', 'BODY', 'FIGCAPTION', 'DT', 'DD'
 ]);
-const SKIP_TAGS = new Set(['RT', 'RP', 'SCRIPT', 'STYLE']);
+export const SKIP_TAGS = new Set(['RT', 'RP', 'SCRIPT', 'STYLE']);
 // Elements that end a text run without being blocks.
-const BREAK_TAGS = new Set(['BR', 'HR', 'IMG', 'SVG', 'IMAGE', 'VIDEO', 'AUDIO', 'CANVAS']);
+export const BREAK_TAGS = new Set(['BR', 'HR', 'IMG', 'SVG', 'IMAGE', 'VIDEO', 'AUDIO', 'CANVAS']);
 
 const BLANK = /^[\p{White_Space}\p{P}\p{Cc}]$/u;
 
