@@ -1,7 +1,9 @@
 // node --experimental-strip-types --test src/lib/explain/brackets.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bracketTokens } from './brackets.ts';
+import { bracketTokens as raw, focusOrder } from './brackets.ts';
+
+const bracketTokens = (s, o) => raw(s, o)?.tokens ?? null;
 
 const S = '子どもの頃に母に起こされていたせいか、今でも早く目が覚める。';
 const line = (depth, text) => ({ depth, text, gloss: 'g' });
@@ -33,23 +35,40 @@ test('touching spans are disjoint', () => {
   assert.equal(show(tokens), '[雨が][降って]寒い。');
 });
 
-test('crossing hulls → null', () => {
-  assert.equal(bracketTokens(S, [line(0, '目が覚める'), line(1, '子どもの頃に母に'), line(1, '母に起こされていた')]), null);
+test('crossing hulls: the later one falls back to its own chunk', () => {
+  const tokens = bracketTokens(S, [line(0, '目が覚める'), line(1, '子どもの頃に母に'), line(1, '母に起こされていた')]);
+  assert.equal(show(tokens), '[子どもの頃に母に]起こされていたせいか、今でも早く目が覚める。');
 });
 
-test('chunk missing → null', () => {
-  assert.equal(bracketTokens(S, [line(0, '目が覚める'), line(1, '昨日')]), null);
+test('chunk missing: that line is dropped', () => {
+  assert.equal(show(bracketTokens(S, [line(0, '目が覚める'), line(1, '昨日'), line(1, '今でも早く')])), '子どもの頃に母に起こされていたせいか、[今でも早く]目が覚める。');
 });
 
-test('hull overlapping core → null', () => {
-  assert.equal(bracketTokens(S, [line(0, '目が覚める'), line(1, '早く目が')]), null);
+test('line cutting across the core is dropped', () => {
+  assert.equal(show(bracketTokens(S, [line(0, '目が覚める'), line(1, '早く目が')])), S);
 });
 
-test('invalid structure → null', () => {
+test('messy real outline: repeats and core overlaps still draw the rest', () => {
+  const s = '僕はウェイターを呼んでメニューを見せてもらった。';
+  const out = [line(0, '見せてもらった'), line(1, '僕は'), line(1, 'ウェイターを呼んで'), line(2, 'ウェイターを呼んで'), line(1, 'メニューを見せてもらった'), line(2, 'メニューを見せて')];
+  const tokens = bracketTokens(s, out);
+  assert.equal(show(tokens), '[僕は][ウェイターを呼んで][メニューを見せてもらった]。');
+  assert.equal(core(tokens), '見せてもらった');
+});
+
+test('nothing found → null', () => {
   assert.equal(bracketTokens(S, []), null);
-  assert.equal(bracketTokens(S, [line(1, 'せいか')]), null);
-  assert.equal(bracketTokens(S, [line(0, '目が覚める'), line(0, 'せいか')]), null);
-  assert.equal(bracketTokens(S, [line(0, '目が覚める'), line(2, 'せいか')]), null);
-  const deep = [line(0, '目が覚める'), line(1, '子ども'), line(2, 'の'), line(3, '頃'), line(4, 'に'), line(5, '母')];
-  assert.equal(bracketTokens(S, deep), null);
+  assert.equal(bracketTokens(S, [line(0, '昨日')]), null);
+});
+
+test('text tokens point at their innermost bracket', () => {
+  const r = raw(S, NESTED);
+  const t = r.tokens.find((x) => x.kind === 'text' && x.text.startsWith('子ども'));
+  assert.deepEqual(r.brackets[t.bracket], { start: 0, end: 15, colour: 2 });
+});
+
+test('focusOrder moves points inside the focus first, stable otherwise', () => {
+  const pts = [{ chunk: '目が覚める' }, { chunk: '起こされていた' }, { chunk: 'せいか' }];
+  assert.deepEqual(focusOrder(S, pts, { start: 0, end: 18 }).map((p) => p.chunk), ['起こされていた', 'せいか', '目が覚める']);
+  assert.equal(focusOrder(S, pts, null), pts);
 });

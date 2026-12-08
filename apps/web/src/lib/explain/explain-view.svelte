@@ -3,6 +3,7 @@
   // a translation and follow-up questions. Everything shown comes from the `explain` log record.
   // All model output and book text render as text nodes (no {@html}).
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
+  import { flip } from 'svelte/animate';
   import type { Unsubscriber } from 'svelte/store';
   import './explain.css';
   import { skipKeyDownListener$ } from '$lib/data/store';
@@ -10,7 +11,7 @@
   import { init, records, type FoldedRecord } from '../sync/index.ts';
   import { recordDifferently, recordQa, recordVote, saveExplanation } from './actions.ts';
   import { askQuestion, differentlyQuestion, errorText, requestExplain } from './api.ts';
-  import { bracketTokens } from './brackets.ts';
+  import { bracketTokens, focusOrder, inFocus } from './brackets.ts';
   import { explainKey } from './key.ts';
   import type { ExplainReply, GrammarPoint, QaTurn, StoredExplanation } from './types.ts';
   import { EXPLAIN_TYPE, explainView, pointKey } from './view.ts';
@@ -47,7 +48,32 @@
   $: votes = new Map([...view.votes, ...localVotes]);
   $: differently = new Map([...view.differently, ...localDifferently]);
   $: qa = [...view.qa, ...localQa];
-  $: tokens = explanation ? bracketTokens(explanation.sentence, explanation.outline) : null;
+  $: bracketed = explanation ? bracketTokens(explanation.sentence, explanation.outline) : null;
+  // The tapped bracket: its grammar points move to the top of the list.
+  let focused: number | null = null;
+  $: focus = focused !== null ? (bracketed?.brackets[focused] ?? null) : null;
+  // Keyed by position in the model's list: two points can share a chunk and grammar id.
+  $: points = explanation
+    ? focusOrder(
+        explanation.sentence,
+        explanation.grammar.map((p, i) => ({ ...p, i })),
+        focus
+      )
+    : [];
+
+  /** Whether bracket `inner` lies within bracket `outer` (or is it). */
+  const inside = (inner: number, outer: number) => {
+    const a = bracketed?.brackets[inner];
+    const b = bracketed?.brackets[outer];
+    return !!a && !!b && b.start <= a.start && a.end <= b.end;
+  };
+
+  /** Taps on the sentence: a bracket (or text inside one) toggles focus on the innermost one. */
+  function tapSentence(e: MouseEvent) {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-bracket]');
+    const b = el ? Number(el.dataset.bracket) : null;
+    focused = b === null || b === focused ? null : b;
+  }
 
   onMount(() => {
     const skipped = skipKeyDownListener$.getValue();
@@ -190,13 +216,22 @@
     <span class="explain__title">Explain</span>
   </div>
 
-  <p class="explain__sentence" lang="ja" data-explain-sentence>
-    {#if explanation && tokens}
-      {#each tokens as t}
+  <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
+  <p class="explain__sentence" lang="ja" data-explain-sentence on:click={bracketed ? tapSentence : undefined}>
+    {#if explanation && bracketed}
+      {#each bracketed.tokens as t}
         {#if t.kind === 'text'}
-          <span class:explain__core={t.core}>{t.text}</span>
+          <span
+            class:explain__core={t.core}
+            class:explain__focus={focused !== null && t.bracket !== null && bracketed.brackets[focused] && inside(t.bracket, focused)}
+            data-bracket={t.bracket ?? undefined}>{t.text}</span
+          >
         {:else}
-          <span class={t.colour === 1 ? 'explain__br1' : 'explain__br2'}>{t.kind === 'open' ? '[' : ']'}</span>
+          <span
+            class={t.colour === 1 ? 'explain__br1' : 'explain__br2'}
+            class:explain__brfocus={t.bracket === focused}
+            data-bracket={t.bracket}>{t.kind === 'open' ? '[' : ']'}</span
+          >
         {/if}
       {/each}
     {:else}
@@ -214,10 +249,16 @@
       {/each}
     </ul>
 
-    {#each explanation.grammar as p}
+    {#each points as p (p.i)}
       {@const k = pointKey(p)}
       {@const v = votes.get(k)}
-      <section class="explain__point" data-explain-point data-grammar-id={p.grammar_id}>
+      <section
+        class="explain__point"
+        class:explain__hit={focus && explanation && inFocus(explanation.sentence, p.chunk, focus)}
+        data-explain-point
+        data-grammar-id={p.grammar_id}
+        animate:flip={{ duration: 200 }}
+      >
         <div class="explain__phead">
           <span><b lang="ja">{p.chunk}</b> · {p.name}</span>
           <span class="explain__votes">
