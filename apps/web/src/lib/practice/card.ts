@@ -1,7 +1,8 @@
 // What a card shows: which real sentence is on the front, and the back's context lines.
 import { sortedHistory, type FoldedRecord, type HistoryItem } from '../sync/index.ts';
 import { DAY_MS, MINUTE_MS } from './config.ts';
-import type { Replayed } from './replay.ts';
+import { studyDayStart } from './day.ts';
+import { dueAt, type Replayed } from './replay.ts';
 
 export interface Front {
 	itemId: string | null;
@@ -88,4 +89,14 @@ export function previewMs(next: Replayed, nowMs: number): number {
 	return next.state === 'review'
 		? (next.intervalDays ?? 0) * DAY_MS
 		: (next.stepDueAt ?? nowMs) - nowMs;
+}
+
+/** The word list's state line: "new", "learning", "due today", "due tomorrow", "due in 3 days". */
+export function dueText(r: Replayed, nowMs: number): string {
+	if (r.state === 'new') return 'new';
+	if (r.state !== 'review') return 'learning';
+	const due = dueAt(r)!;
+	if (due <= nowMs) return 'due today';
+	const days = Math.round((studyDayStart(due) - studyDayStart(nowMs)) / DAY_MS);
+	return days <= 1 ? 'due tomorrow' : `due in ${days} days`;
 }

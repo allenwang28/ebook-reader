@@ -116,3 +116,19 @@ test('previewMs of a review result is whole days, not time to 04:00', () => {
 	const step = applyGrade(replayWord(mkWord('x')), 3, late, null, 'p');
 	assert.equal(previewMs(step, late), 10 * MIN);
 });
+
+test('dueText for the word list', async () => {
+	const { dueText } = await import('./card.ts');
+	const { addStudyDays, studyDayStart } = await import('./day.ts');
+	const now = T0;
+	const at = (r) => dueText(r, now);
+	assert.equal(at(replayWord(mkWord('x'))), 'new');
+	assert.equal(at(applyGrade(replayWord(mkWord('x')), 3, now, null, 'a')), 'learning');
+	const graduated = applyGrade(replayWord(mkWord('x')), 4, now, null, 'a'); // 8 days
+	assert.equal(at(graduated), `due in ${graduated.intervalDays} days`);
+	const day = studyDayStart(now);
+	const due = (days) => ({ ...graduated, lastReviewAt: addStudyDays(day, days - graduated.intervalDays) });
+	assert.equal(at(due(1)), 'due tomorrow');
+	assert.equal(at(due(0)), 'due today');
+	assert.equal(at(due(-3)), 'due today');
+});

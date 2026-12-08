@@ -7,8 +7,17 @@
   import { userFontsCacheName, type UserFont } from '$lib/data/fonts';
   import { fontFamilyGroupOne$, isOnline$, userFonts$ } from '$lib/data/store';
   import { dummyFn, isMobile, isMobile$ } from '$lib/functions/utils';
+  import { configureSync, init, startSyncTriggers } from '$lib/lookup/saves.ts';
   import { MetaTags } from 'svelte-meta-tags';
+  import { onMount } from 'svelte';
   import '../app.scss';
+
+  // Sync for every page (a page's onMount runs before the layout's, so configure first).
+  if (browser) configureSync({ migrateLegacy: true });
+  onMount(() => {
+    void init().catch(() => undefined);
+    return startSyncTriggers();
+  });
 
   let path = '';
   let dialogs: Dialog[] = [];

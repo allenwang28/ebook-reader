@@ -12,7 +12,9 @@
     pxScreen,
     translateXHeaderFa
   } from '$lib/css-classes';
+  import { pagePath } from '$lib/data/env';
   import { SortDirection } from '$lib/data/sort-types';
+  import { dueCountStore } from '$lib/practice/due.ts';
   import { FilesystemStorageHandler } from '$lib/data/storage/handler/filesystem-handler';
   import { getStorageHandler } from '$lib/data/storage/storage-handler-factory';
   import { StorageKey } from '$lib/data/storage/storage-types';
@@ -471,6 +473,19 @@
             </Popover>
           </div>
           </div>
+          <a
+            href="{pagePath}/practice"
+            title="Practice saved words"
+            data-practice-link
+            class="relative transform-gpu {baseIconClasses}"
+            in:scale={inAnimationParams}
+            out:scale={outAnimationParams}
+          >
+            <span aria-hidden="true">🃏</span>
+            {#if $dueCountStore > 0}
+              <span class="practice-badge" data-practice-badge>{$dueCountStore}</span>
+            {/if}
+          </a>
           <div
             class="relative transform-gpu"
             in:scale={inAnimationParams}
@@ -584,3 +599,20 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .practice-badge {
+    position: absolute;
+    top: 0.35rem;
+    right: 0.1rem;
+    min-width: 1.1rem;
+    padding: 0 0.3rem;
+    border-radius: 999px;
+    background: #ffd666;
+    color: #1d1d1f;
+    font-size: 0.65rem;
+    font-weight: 700;
+    line-height: 1.1rem;
+    text-align: center;
+  }
+</style>

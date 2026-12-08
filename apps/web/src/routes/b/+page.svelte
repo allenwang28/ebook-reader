@@ -123,7 +123,6 @@
   import LookupSheet from '$lib/lookup/lookup-sheet.svelte';
   import { openPacks } from '$lib/lookup/pack.ts';
   import { flushLookups, startLookupFlushTriggers } from '$lib/lookup/record.ts';
-  import { configureSync, init, startSyncTriggers } from '$lib/lookup/saves.ts';
   import { attachTapLookup, type TapResult } from '$lib/lookup/tap-controller.ts';
   import ConfirmDialog from '$lib/components/confirm-dialog.svelte';
   import NumberDialog from '$lib/components/number-dialog.svelte';
@@ -234,7 +233,6 @@
   let sheetScrollStart: { x: number; y: number } | undefined;
   let detachTapLookup: (() => void) | undefined;
   let stopLookupFlushTriggers: (() => void) | undefined;
-  let stopSaveSyncTriggers: (() => void) | undefined;
   let syncedResolver: () => void;
 
   const syncedPromise = new Promise<void>((resolver) => {
@@ -629,9 +627,6 @@
     void openPacks().catch(() => undefined);
     void flushLookups();
     stopLookupFlushTriggers = startLookupFlushTriggers();
-    configureSync({ migrateLegacy: true });
-    void init().catch(() => undefined);
-    stopSaveSyncTriggers = startSyncTriggers();
     // Capture phase: close (and resume the tracker) before any element handler runs or stops it.
     // pointerdown too: iOS Safari often sends no click for taps on non-clickable areas.
     window.addEventListener('pointerdown', onLookupOutsideClick, true);
@@ -642,7 +637,6 @@
   onDestroy(() => {
     detachTapLookup?.();
     stopLookupFlushTriggers?.();
-    stopSaveSyncTriggers?.();
     if (browser) {
       window.removeEventListener('pointerdown', onLookupOutsideClick, true);
       window.removeEventListener('click', onLookupOutsideClick, true);
