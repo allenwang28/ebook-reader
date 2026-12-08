@@ -173,3 +173,11 @@ test('fitWordEntry trims the full envelope by code point in priority order', () 
 	assert.equal(fittedDicts.reading, 'あきらめる');
 	assert.equal(fittedDicts.sentence, '大切な例文です。');
 });
+test('saving writes suspended:false so a re-save un-suspends', async () => {
+	const h = makeHead('C', 'c');
+	await setWordSaved(h, true, ctx());
+	await setWordSaved(h, false, ctx());
+	const [set, , unsave] = await (await openSyncDb()).getAll('outbox');
+	assert.equal(set.data.suspended, false);
+	assert.equal(Object.hasOwn(unsave.data, 'suspended'), false);
+});

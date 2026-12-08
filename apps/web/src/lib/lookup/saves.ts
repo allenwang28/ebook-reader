@@ -1,6 +1,7 @@
 import { get, writable, type Readable } from 'svelte/store';
 import {
 	canonicalUtcNow,
+	nextLocalTimestamp,
 	entryBytes,
 	getDeviceId,
 	init,
@@ -100,7 +101,6 @@ export function fitWordEntry<T extends LogEntry>(entry: T): T {
 registerLegacyMigrator((db, device) => migrateLegacySaves(db, device, fitWordEntry));
 const queues = new Map<string, Promise<void>>();
 let persistRequested = false;
-let lastLocalTime = 0;
 
 export function setWordSaved(h: Headword, wantSaved: boolean, ctx: SaveContext): Promise<boolean> {
 	const key = saveKey(h.expression, h.reading);
@@ -108,11 +108,9 @@ export function setWordSaved(h: Headword, wantSaved: boolean, ctx: SaveContext):
 		const device = await getDeviceId();
 		const current = get(stars).has(key);
 		if (h.isName || current === wantSaved) return current;
-		// Keep two local intents ordered even within the same millisecond.
-		lastLocalTime = Math.max(Date.now(), lastLocalTime + 1);
 		const base = {
 			id: crypto.randomUUID(),
-			at: canonicalUtcNow(new Date(lastLocalTime)),
+			at: nextLocalTimestamp(),
 			device,
 			type: 'word',
 			key
@@ -125,6 +123,7 @@ export function setWordSaved(h: Headword, wantSaved: boolean, ctx: SaveContext):
 						op: 'set',
 						data: {
 							saved: true,
+							suspended: false,
 							expression: h.expression,
 							reading: h.reading,
 							...context,
