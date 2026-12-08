@@ -17,3 +17,19 @@ export function mkWord(key, history = [], fields = {}) {
 }
 export const review = (grade, at, extra = {}) => ({ kind: 'review', grade, at, front: null, ...extra });
 export const rowsOf = (...records) => new Map(records.map((r) => [r.key, r]));
+
+/** A copy of `rows` with one more history item on `key`. */
+export function withItem(rows, key, item) {
+	const old = rows.get(key);
+	const { at, id = `h${String(++seq).padStart(5, '0')}`, ...data } = item;
+	const record = { ...old, history: { ...old.history, [id]: { at: iso(at), id, data } } };
+	return new Map(rows).set(key, record);
+}
+export function withField(rows, key, name, value, at) {
+	const old = rows.get(key);
+	const record = {
+		...old,
+		fields: { ...old.fields, [name]: { value, stamp: { at: iso(at), id: 'f' + ++seq } } }
+	};
+	return new Map(rows).set(key, record);
+}
