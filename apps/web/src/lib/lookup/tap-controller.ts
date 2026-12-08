@@ -12,7 +12,15 @@ import type { TapText } from './scan.ts';
 import { sentenceAround } from './sentence.ts';
 
 export type TapResult =
-	| { kind: 'entry'; entry: Entry; rect: DOMRect; ranges: Range[]; context: SaveContext }
+	| {
+			kind: 'entry';
+			entry: Entry;
+			rect: DOMRect;
+			ranges: Range[];
+			context: SaveContext;
+			/** Where the tapped character is, for Explain's passage. */
+			anchor: { block: Element; node: Text; offset: number } | null;
+	  }
 	| { kind: 'none' }
 	| { kind: 'outdated' }
 	| { kind: 'nodict' };
@@ -167,7 +175,8 @@ export function attachTapLookup(contentEl: HTMLElement, opts: TapLookupOptions):
 				sentence: at ? d.sentenceAround(used.block, at.node, at.offset) : '',
 				surface: entry.surface
 			};
-			emit({ kind: 'entry', entry, rect: unionRect(ranges), ranges, context });
+			const anchor = at ? { block: used.block, node: at.node, offset: at.offset } : null;
+			emit({ kind: 'entry', entry, rect: unionRect(ranges), ranges, context, anchor });
 			recordEntry(head, context);
 			void d.recordSeen(entry.headwords, context).catch(() => undefined);
 			if ((import.meta as any).env?.VITE_DICTIONARY_ACCEPTANCE === '1') {

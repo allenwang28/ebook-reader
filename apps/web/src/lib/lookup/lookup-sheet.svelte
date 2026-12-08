@@ -2,6 +2,8 @@
   import { createEventDispatcher, onDestroy, tick } from 'svelte';
   import './lookup-sheet.css';
   import DictionaryBlocks from './dictionary-blocks.svelte';
+  import ExplainView from '../explain/explain-view.svelte';
+  import { passageAround, type Passage } from './passage.ts';
   import { mount } from './mount.ts';
   import type { Entry, Headword } from './entry.ts';
   import { morae, pitchHighs } from './pitch.ts';
@@ -35,6 +37,8 @@
   let drag: { startY: number; startFraction: number; moved: boolean } | undefined;
   let bodyEl: HTMLElement | undefined;
   let highlightStyleEl: HTMLStyleElement | undefined;
+  let mode: 'word' | 'explain' = 'word';
+  let passage: Passage | null = null;
 
   $: onResult(result);
 
@@ -46,6 +50,8 @@
   });
 
   async function onResult(r: TapResult | null) {
+    mode = 'word';
+    passage = null;
     if (!r) {
       clearHighlight();
       return;
@@ -177,6 +183,28 @@
     return Object.hasOwn(stats, key) ? stats[key] : '';
   }
 
+  function openExplain() {
+    if (result?.kind !== 'entry' || !result.anchor) return;
+    const { block, node, offset } = result.anchor;
+    const p = passageAround(block, node, offset);
+    if (!p.sentence) return;
+    passage = p;
+    mode = 'explain';
+    // Bottom dock at full height keeps the Ask box above the iOS keyboard.
+    dock = 'bottom';
+    fraction = FULL;
+    if (bodyEl) bodyEl.scrollTop = 0;
+  }
+
+  function closeExplain() {
+    mode = 'word';
+    fraction = PEEK;
+  }
+
+  function explainBackLabel(e: Entry): string {
+    return e.headwords[0]?.expression ?? e.names[0]?.expression ?? e.surface;
+  }
+
   function onSave(h: Headword, saved: boolean) {
     if (result?.kind !== 'entry') return;
     void setWordSaved(h, !saved, result.context).catch(() => undefined);
@@ -215,6 +243,16 @@
         <p class="lookup-sheet__message">{NO_DICTIONARY}</p>
       {:else if result.kind === 'outdated'}
         <p class="lookup-sheet__message">{OUTDATED}</p>
+      {:else if result.kind === 'entry' && mode === 'explain' && passage}
+        <!-- Keyed per result: a new tap or closing the sheet destroys the view and aborts its request. -->
+        {#key result}
+          <ExplainView
+            {passage}
+            book={result.context.book}
+            backLabel={explainBackLabel(result.entry)}
+            on:back={closeExplain}
+          />
+        {/key}
       {:else if result.kind === 'entry'}
         {#each result.entry.headwords as h}
           {@const saved = $savedWords.has(saveKey(h.expression, h.reading))}
@@ -257,6 +295,17 @@
             <DictionaryBlocks blocks={h.blocks} />
           </section>
         {/each}
+
+        {#if result.anchor && result.context.sentence}
+          <button
+            type="button"
+            class="lookup-sheet__explain"
+            on:click|stopPropagation={openExplain}
+            on:pointerdown|stopPropagation
+          >
+            Explain sentence
+          </button>
+        {/if}
 
         {#if result.entry.names.length > 0}
           <!-- Keyed per result so a disclosure the reader opened does not stay open on the next tap. -->
@@ -430,6 +479,19 @@
     font-weight: 600;
   }
 
+  .lookup-sheet__explain {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    margin: 1rem 0 0.25rem;
+    border: 1px solid rgb(10 132 255 / 0.5);
+    border-radius: 12px;
+    background: rgb(10 132 255 / 0.15);
+    color: inherit;
+    font-size: 0.95rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
   .lookup-sheet__lemma {
     font: 600 1.75rem/1.1 'Noto Serif JP', 'Hiragino Mincho ProN', serif;
   }

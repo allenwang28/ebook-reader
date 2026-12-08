@@ -1,0 +1,160 @@
+/* Explain mode of the lookup sheet. Every selector is scoped under .explain. */
+.explain {
+  font-size: 0.95rem;
+}
+.explain button {
+  color: inherit;
+  cursor: pointer;
+}
+.explain button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.explain__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+.explain__back {
+  min-height: 44px;
+  padding-right: 0.75rem;
+  font-family: 'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+}
+.explain__title {
+  font-weight: 600;
+}
+.explain__sentence {
+  margin: 0 0 0.75rem;
+  font: 1.05rem/1.8 'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+}
+.explain__core {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.25em;
+}
+.explain__br1,
+.explain__br2 {
+  font-weight: 700;
+}
+.explain__br1 {
+  color: #3d8bfd;
+}
+.explain__br2 {
+  color: #e08a1e;
+}
+.explain .explain__outline {
+  list-style: none;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  line-height: 1.45;
+}
+.explain__outline li {
+  margin-bottom: 0.25rem;
+}
+.explain__chunk {
+  font-family: 'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+}
+.explain__gloss {
+  display: block;
+  padding-left: 1.1em;
+  font-size: 0.85rem;
+  opacity: 0.65;
+}
+.explain__point {
+  padding: 0.5rem 0;
+  border-top: 1px solid rgb(128 128 128 / 0.35);
+  line-height: 1.45;
+}
+.explain__phead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.explain__votes {
+  display: inline-flex;
+  flex: none;
+  gap: 0.25rem;
+}
+.explain__votes button {
+  min-width: 44px;
+  min-height: 36px;
+  border-radius: 999px;
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+.explain__votes button[aria-pressed='true'] {
+  filter: none;
+  opacity: 1;
+  background: rgb(128 128 128 / 0.22);
+}
+.explain__pbody {
+  font-size: 0.9rem;
+  opacity: 0.85;
+}
+.explain__link {
+  margin-top: 0.35rem;
+  min-height: 36px;
+  font-size: 0.85rem;
+  text-decoration: underline;
+}
+.explain__alt {
+  margin-top: 0.4rem;
+  padding: 0.5rem 0.65rem;
+  border-left: 2px solid #3d8bfd;
+  background: rgb(61 139 253 / 0.08);
+  font-size: 0.9rem;
+}
+.explain__translation {
+  margin: 0.75rem 0;
+  font-style: italic;
+  opacity: 0.7;
+}
+.explain__q {
+  margin: 0.5rem 0 0 2rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 12px 12px 4px 12px;
+  background: rgb(128 128 128 / 0.18);
+  font-size: 0.9rem;
+}
+.explain__a {
+  margin-top: 0.5rem;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.explain__ask {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.explain__ask input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 0.75rem;
+  border: 1px solid rgb(128 128 128 / 0.45);
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font-size: 16px; /* iOS zooms into smaller inputs */
+}
+.explain__ask button,
+.explain__retry {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 0.85rem;
+  border: 1px solid rgb(128 128 128 / 0.45);
+  border-radius: 12px;
+}
+.explain__loading {
+  padding: 2.5rem 0;
+  text-align: center;
+  opacity: 0.6;
+}
+.explain__error {
+  margin: 0.5rem 0;
+  color: #d9534f;
+}

@@ -83,12 +83,16 @@ test('registers a capture-phase click listener', () => {
 });
 
 test('a plain tap yields an entry with rect and ranges, records and flushes', async () => {
-  const { el, log } = setup();
+  const tapped = tapText('食べた');
+  const { el, log } = setup({ textAtPoint: () => tapped });
   down(el);
   click(el);
   await tick();
   assert.equal(log.results.length, 1);
   assert.equal(log.results[0].kind, 'entry');
+  assert.equal(log.results[0].anchor.node, tapped.slices[0].node);
+  assert.equal(log.results[0].anchor.block, tapped.block);
+  assert.equal(log.results[0].anchor.offset, 0);
   assert.deepEqual(log.results[0].ranges.map((r) => r.tag), ['食べた:3']);
   assert.equal(log.results[0].rect.left, 1);
   assert.equal(log.recorded.length, 1);
