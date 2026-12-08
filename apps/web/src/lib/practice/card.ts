@@ -84,6 +84,23 @@ export function formatInterval(ms: number): string {
 	return oneDecimal(days / 365) + 'y';
 }
 
+const calendarDay = (ms: number) => {
+	const d = new Date(ms);
+	return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+};
+
+/** "today, 4:00 AM", "tomorrow, …" or "Jan 14, …" by local calendar date, for the done screen. */
+export function nextCardText(atMs: number, nowMs: number): string {
+	const time = new Date(atMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+	const today = calendarDay(nowMs);
+	const day = calendarDay(atMs);
+	if (day === today) return `today, ${time}`;
+	const tomorrow = new Date(today);
+	tomorrow.setDate(tomorrow.getDate() + 1);
+	if (day === tomorrow.getTime()) return `tomorrow, ${time}`;
+	return new Date(atMs).toLocaleDateString([], { month: 'short', day: 'numeric' }) + `, ${time}`;
+}
+
 /** How long until a card graded into `next` comes back, as shown on its button. */
 export function previewMs(next: Replayed, nowMs: number): number {
 	return next.state === 'review'

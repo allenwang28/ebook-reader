@@ -11,6 +11,7 @@
   const wordRows = records('word');
   let ready = false;
   let pending = new Set<string>();
+  let error = '';
   let now = Date.now();
 
   onMount(async () => {
@@ -35,8 +36,11 @@
   async function toggle(key: string, suspended: boolean) {
     if (pending.has(key)) return;
     pending = new Set(pending).add(key);
+    error = '';
     try {
       await setSuspended(key, !suspended);
+    } catch {
+      error = 'Could not save that on this device. Try again.';
     } finally {
       pending.delete(key);
       pending = new Set(pending);
@@ -52,6 +56,7 @@
     <h3 class="practice-top__title">Saved words</h3>
     <span />
   </div>
+  {#if error}<div class="practice-error" role="alert">{error}</div>{/if}
   <div class="practice-words" data-practice-words>
     {#if ready && words.length === 0}
       <p class="practice-words__empty">No saved words yet. Tap a word while reading and save it.</p>

@@ -22,17 +22,20 @@ type Rows = Map<string, FoldedRecord>;
 
 const pending = (c: WordCard) => c.r.state === 'learning' || c.r.state === 'relearning';
 
-function pick(graded: readonly string[], rows: Rows, nowMs: number): WordCard | null {
+/** The cards this session could serve now, in order. */
+function servable(graded: readonly string[], rows: Rows, nowMs: number): WordCard[] {
 	const q = buildQueue(rows, nowMs);
 	const mine = new Set(graded);
 	const canEnter = graded.length < SESSION_SIZE;
 	const now = [...q.learning, ...q.review, ...q.fresh.slice(0, q.newLeft)];
-	return (
-		now.find((c) => mine.has(c.key) || canEnter) ??
-		q.learningAhead.find((c) => mine.has(c.key)) ??
-		null
-	);
+	return [
+		...now.filter((c) => mine.has(c.key) || canEnter),
+		...q.learningAhead.filter((c) => mine.has(c.key))
+	];
 }
+
+const pick = (graded: readonly string[], rows: Rows, nowMs: number): WordCard | null =>
+	servable(graded, rows, nowMs)[0] ?? null;
 
 function settle(s: Omit<Session, 'repeats'>, rows: Rows): Session {
 	let repeats = 0;
@@ -102,4 +105,16 @@ export function afterUndo(s: Session, rows: Rows, nowMs: number): Session {
 export function afterSuspend(s: Session, key: string, rows: Rows, nowMs: number): Session {
 	const last = s.last?.key === key ? null : s.last;
 	return settle({ ...s, current: pick(s.graded, rows, nowMs), last }, rows);
+}
+
+/**
+ * Brings the session up to date after the log changed elsewhere (a sync). The current card
+ * is refreshed if it can still be served; if another device reviewed, suspended or unsaved
+ * it, the next card is served instead.
+ */
+export function syncSession(s: Session, rows: Rows, nowMs: number): Session {
+	const cur = s.current;
+	if (!cur || rows.get(cur.key) === cur.record) return s;
+	const still = servable(s.graded, rows, nowMs).find((c) => c.key === cur.key);
+	return settle({ ...s, current: still ?? pick(s.graded, rows, nowMs) }, rows);
 }

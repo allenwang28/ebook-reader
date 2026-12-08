@@ -3,8 +3,17 @@ import { test } from 'node:test';
 import { DAY, MIN, T0, mkWord, review, rowsOf, withField, withItem } from './test-records.mjs';
 
 process.env.TZ = 'America/Los_Angeles';
-const { afterGrade, afterSuspend, afterUndo, current, lastAction, progress, startSession, tally } =
-	await import('./session.ts');
+const {
+	afterGrade,
+	afterSuspend,
+	afterUndo,
+	current,
+	lastAction,
+	progress,
+	startSession,
+	syncSession,
+	tally
+} = await import('./session.ts');
 
 const NOW = T0 + 6 * 3_600_000;
 const dueReviews = (n) =>
@@ -54,7 +63,12 @@ test('undo restores the word as current and rolls back the tally', () => {
 	const st = begin(rowsOf(mkWord('a', [], {}), mkWord('b', [], {})));
 	const before = progress(st.s);
 	const key = grade(st, 4, 'rev-a');
-	assert.deepEqual(lastAction(st.s), { key: 'a', grade: 4, reviewId: 'rev-a', firstInSession: true });
+	assert.deepEqual(lastAction(st.s), {
+		key: 'a',
+		grade: 4,
+		reviewId: 'rev-a',
+		firstInSession: true
+	});
 	assert.equal(current(st.s)?.key, 'b');
 	st.rows = withItem(st.rows, key, { kind: 'undo', target: 'rev-a', at: st.t + 1 });
 	st.s = afterUndo(st.s, st.rows, st.t + 1);
@@ -108,4 +122,43 @@ test('undoing the first review on the day’s last new slot gives the slot back 
 	assert.equal(current(st.s)?.key, last);
 	assert.equal(grade(st, 4), last);
 	assert.equal(current(st.s), null);
+});
+
+test('syncSession refreshes the current card when it is still due', () => {
+	const st = begin(rowsOf(...dueReviews(2)));
+	const key = current(st.s).key;
+	// another device saw the word again: still due, record changed
+	const rows = withItem(st.rows, key, { kind: 'seen', at: st.t, sentence: 'new' });
+	const next = syncSession(st.s, rows, st.t);
+	assert.equal(current(next).key, key);
+	assert.equal(current(next).record, rows.get(key));
+	assert.equal(syncSession(next, rows, st.t), next, 'no change → same session');
+});
+
+test('syncSession advances when another device reviewed, suspended or unsaved the card', () => {
+	for (const change of ['review', 'suspended', 'unsaved']) {
+		const st = begin(rowsOf(...dueReviews(3)));
+		const key = current(st.s).key;
+		const rows =
+			change === 'review'
+				? withItem(st.rows, key, review(3, st.t))
+				: withField(
+						st.rows,
+						key,
+						change === 'suspended' ? 'suspended' : 'saved',
+						change === 'suspended',
+						st.t
+					);
+		const next = syncSession(st.s, rows, st.t + 1);
+		assert.ok(current(next), change);
+		assert.notEqual(current(next).key, key, change);
+		assert.deepEqual(progress(next), { done: 0, total: 1, repeats: 0 }, change);
+	}
+});
+
+test('syncSession keeps a graded word that came back in learn-ahead', () => {
+	const st = begin(rowsOf(mkWord('n')));
+	grade(st, 3); // step 1, due in 10 min, served ahead
+	const rows = withItem(st.rows, 'n', { kind: 'seen', at: st.t, sentence: 'x' });
+	assert.equal(current(syncSession(st.s, rows, st.t + 1)).key, 'n');
 });

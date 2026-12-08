@@ -53,3 +53,34 @@ test('it re-arms at the exact due time', () => {
 		mock.timers.reset();
 	}
 });
+
+test('it recounts when the page becomes visible', () => {
+	mock.timers.enable({ apis: ['setTimeout', 'Date'], now: T0 + 6 * 3_600_000 });
+	const listeners = new Map();
+	const doc = {
+		visibilityState: 'hidden',
+		addEventListener: (type, fn) => listeners.set(type, fn),
+		removeEventListener: (type, fn) => listeners.get(type) === fn && listeners.delete(type)
+	};
+	globalThis.document = doc;
+	try {
+		const start = Date.now();
+		const words = writable(rowsOf(mkWord('step', [review(3, start - 5 * MIN)])));
+		let clock = start;
+		const seen = [];
+		const stop = createDueCountStore(words, () => clock).subscribe((n) => seen.push(n));
+		assert.equal(seen.at(-1), 0);
+		// Timers are frozen while the phone sleeps; the clock is not.
+		clock = start + 6 * MIN;
+		listeners.get('visibilitychange')();
+		assert.equal(seen.at(-1), 0, 'hidden: no recount');
+		doc.visibilityState = 'visible';
+		listeners.get('visibilitychange')();
+		assert.equal(seen.at(-1), 1);
+		stop();
+		assert.equal(listeners.has('visibilitychange'), false, 'listener removed');
+	} finally {
+		delete globalThis.document;
+		mock.timers.reset();
+	}
+});

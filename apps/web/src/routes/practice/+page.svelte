@@ -6,11 +6,10 @@
   import type { OpenPack } from '$lib/lookup/types.ts';
   import { init, records } from '$lib/sync/index.ts';
   import { recordReview, recordUndo, setSuspended } from '$lib/practice/actions.ts';
-  import { pickFront } from '$lib/practice/card.ts';
-  import { nextDayStart } from '$lib/practice/day.ts';
+  import { nextCardText, pickFront } from '$lib/practice/card.ts';
   import type { Grade } from '$lib/practice/fsrs.ts';
   import PracticeCard from '$lib/practice/practice-card.svelte';
-  import { buildQueue, dueCount, nextWakeAt } from '$lib/practice/queue.ts';
+  import { buildQueue, dueCount, nextCardAt } from '$lib/practice/queue.ts';
   import {
     afterGrade,
     afterSuspend,
@@ -19,6 +18,7 @@
     lastAction,
     progress,
     startSession,
+    syncSession,
     tally,
     type Session
   } from '$lib/practice/session.ts';
@@ -31,6 +31,7 @@
   let error = '';
   let now = Date.now();
   let tick: ReturnType<typeof setInterval> | undefined;
+  let destroyed = false;
 
   const wordRows = records('word');
   const rows = () => get(wordRows);
@@ -42,12 +43,27 @@
     } catch {
       error = 'Could not open the saved words on this device.';
     }
+    if (destroyed) return;
     now = Date.now();
     session = startSession(rows(), now);
     // Keeps "due again in …" and the done screen's next-card time current.
     tick = setInterval(() => (now = Date.now()), 30_000);
   });
-  onDestroy(() => clearInterval(tick));
+  onDestroy(() => {
+    destroyed = true;
+    clearInterval(tick);
+  });
+
+  // A sync from another device: refresh the current card, or move on if it was reviewed,
+  // suspended or unsaved there. Our own writes are applied by grade/undo/suspend instead.
+  $: if (!pending) resync($wordRows);
+  function resync(rows: typeof $wordRows) {
+    if (!session) return;
+    const next = syncSession(session, rows, Date.now());
+    if (next === session) return;
+    if (next.current?.key !== session.current?.key) revealed = false;
+    session = next;
+  }
 
   $: card = session ? current(session) : null;
   $: front = card ? pickFront(card.record, card.r) : null;
@@ -58,10 +74,12 @@
       ? `Due again in ${Math.max(1, Math.round((card.r.stepDueAt - now) / 60_000))} min, so it’s shown now rather than ending the session`
       : '';
   $: moreDue = session && !card ? dueCount(buildQueue($wordRows, now)) : 0;
+  $: nextAt = session && !card ? nextCardAt($wordRows, now) : null;
 
   async function run(work: () => Promise<void>) {
     if (pending) return;
     pending = true;
+    error = '';
     try {
       await work();
     } catch {
@@ -100,16 +118,11 @@
     });
 
   function again() {
+    if (pending) return;
+    error = '';
     now = Date.now();
     session = startSession(rows(), now);
     revealed = false;
-  }
-
-  function nextCardText(at: number): string {
-    const time = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    if (at < nextDayStart(now)) return `today, ${time}`;
-    if (at < nextDayStart(nextDayStart(now))) return `tomorrow, ${time}`;
-    return new Date(at).toLocaleDateString([], { month: 'short', day: 'numeric' }) + `, ${time}`;
   }
 
   $: tallies = session ? tally(session) : null;
@@ -172,12 +185,20 @@
           <span class="easy">Easy {tallies[4]}</span>
         </div>
       {/if}
-      <p>Next card: {nextCardText(nextWakeAt($wordRows, now))}</p>
+      {#if moreDue > 0}
+        <p data-practice-next>Next card: Now</p>
+      {:else if nextAt !== null}
+        <p data-practice-next>Next card: {nextCardText(nextAt, now)}</p>
+      {/if}
       <p><a href="{pagePath}/practice/words">Words</a></p>
     </div>
     <div class="practice-row">
       {#if moreDue > 0}
-        <button type="button" class="practice-btn practice-btn--show" on:click={again}>{Math.min(moreDue, 20)} more</button>
+        <button
+          type="button"
+          class="practice-btn practice-btn--show"
+          disabled={pending}
+          on:click={again}>{Math.min(moreDue, 20)} more</button>
       {/if}
       <a class="practice-btn practice-btn--show" href="{pagePath}/manage">Back to library</a>
     </div>

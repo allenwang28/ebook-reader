@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { DAY, MIN, T0, mkWord, review, rowsOf, withItem } from './test-records.mjs';
 
 process.env.TZ = 'America/Los_Angeles';
-const { buildQueue, dueCount, nextWakeAt, savedAtMs } = await import('./queue.ts');
+const { buildQueue, dueCount, nextCardAt, nextWakeAt, savedAtMs } = await import('./queue.ts');
 const { current, startSession, afterGrade } = await import('./session.ts');
 const { studyDayStart, nextDayStart } = await import('./day.ts');
 
@@ -69,10 +69,7 @@ test('an undone first review frees its slot', () => {
 
 test('a first review at 03:59 belongs to yesterday', () => {
 	const dayStart = studyDayStart(NOW);
-	const rows = rowsOf(
-		mkWord('y', [review(4, dayStart - MIN)]),
-		mkWord('t', [review(4, dayStart)])
-	);
+	const rows = rowsOf(mkWord('y', [review(4, dayStart - MIN)]), mkWord('t', [review(4, dayStart)]));
 	assert.equal(buildQueue(rows, NOW).newLeft, 9);
 });
 
@@ -96,7 +93,8 @@ test('badge equals what a session serves', () => {
 		dueReview('rb'),
 		mkWord('s', [], { suspended: true })
 	];
-	for (let i = 0; i < 12; i++) words.push(mkWord('f' + String(i).padStart(2, '0'), [saved(NOW - DAY + i)]));
+	for (let i = 0; i < 12; i++)
+		words.push(mkWord('f' + String(i).padStart(2, '0'), [saved(NOW - DAY + i)]));
 	const rows = rowsOf(...words);
 	const count = dueCount(buildQueue(rows, NOW));
 	assert.equal(count, 1 + 2 + 8);
@@ -116,4 +114,52 @@ test('nextWakeAt', () => {
 	const none = rowsOf(mkWord('x', [review(4, NOW - MIN)]), mkWord('f'));
 	assert.equal(nextWakeAt(none, NOW), nextDayStart(NOW));
 	assert.equal(nextWakeAt(new Map(), NOW), nextDayStart(NOW));
+});
+
+test('nextCardAt: nothing scheduled → null', () => {
+	assert.equal(nextCardAt(new Map(), NOW), null);
+	const quiet = rowsOf(mkWord('s', [], { suspended: true }), mkWord('u', [], { saved: false }));
+	assert.equal(nextCardAt(quiet, NOW), null);
+});
+
+test('nextCardAt: a review 8 days out is not capped at the next 04:00', () => {
+	const rows = rowsOf(mkWord('x', [review(4, NOW - MIN)]));
+	const at = nextCardAt(rows, NOW);
+	assert.ok(at > nextDayStart(nextDayStart(NOW)), 'later than tomorrow');
+	assert.equal(new Date(at).getHours(), 4);
+	assert.equal(Math.round((at - studyDayStart(NOW)) / DAY), 8);
+});
+
+test('nextCardAt: new words waiting on the cap come back at the next 04:00', () => {
+	const words = [mkWord('far', [review(4, NOW - MIN)])];
+	for (let i = 0; i < 10; i++) words.push(mkWord('t' + i, [review(4, NOW - MIN)]));
+	words.push(mkWord('waiting', [saved(NOW - DAY)]));
+	const rows = rowsOf(...words);
+	assert.equal(buildQueue(rows, NOW).newLeft, 0);
+	assert.equal(nextCardAt(rows, NOW), nextDayStart(NOW));
+	// without the waiting word the next card is the first review, days away
+	rows.delete('waiting');
+	assert.ok(nextCardAt(rows, NOW) > nextDayStart(NOW));
+});
+
+test('nextCardAt: at 02:30 a review due at 04:00 the same morning', () => {
+	const night = studyDayStart(NOW) + DAY - 90 * MIN; // 02:30 local, still yesterday's study day
+	assert.equal(new Date(night).getHours(), 2);
+	// reviewed at 20:00 the evening before with a 1-day interval: due at the coming 04:00
+	const eve = night - 6.5 * 60 * MIN;
+	const rows = rowsOf(
+		mkWord('x', [review(1, eve), review(3, eve + 20 * MIN), review(3, eve + 40 * MIN)])
+	);
+	const q = buildQueue(rows, night);
+	assert.equal(q.review.length + q.learning.length, 0);
+	assert.equal(nextCardAt(rows, night), nextDayStart(night));
+	assert.equal(new Date(nextCardAt(rows, night)).getDate(), new Date(night).getDate());
+});
+
+test('newLeft ignores first reviews stamped after today (another device’s clock)', () => {
+	const rows = rowsOf(
+		mkWord('future', [review(3, nextDayStart(NOW) + MIN)]),
+		mkWord('c', [review(3, NOW - MIN)])
+	);
+	assert.equal(buildQueue(rows, NOW).newLeft, 9);
 });

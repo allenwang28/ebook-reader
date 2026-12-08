@@ -38,11 +38,13 @@ const byKey = (a: WordCard, b: WordCard) => (a.key < b.key ? -1 : Number(a.key >
 
 export function buildQueue(rows: Map<string, FoldedRecord>, nowMs: number): Queue {
 	const dayStart = studyDayStart(nowMs);
+	const dayEnd = nextDayStart(nowMs);
 	const q: Queue = { learning: [], learningAhead: [], review: [], fresh: [], newLeft: 0 };
 	let introduced = 0;
 	for (const [key, record] of rows) {
 		const r = replayed(record);
-		if (r.firstReviewAt !== null && r.firstReviewAt >= dayStart) introduced++;
+		const first = r.firstReviewAt;
+		if (first !== null && first >= dayStart && first < dayEnd) introduced++;
 		if (!inPractice(record)) continue;
 		const card = { key, record, r };
 		const due = dueAt(r);
@@ -76,4 +78,19 @@ export function nextWakeAt(rows: Map<string, FoldedRecord>, nowMs: number): numb
 		if (due !== null && due > nowMs && due < wake) wake = due;
 	}
 	return wake;
+}
+
+/**
+ * When the next card comes up, for the done screen: the earliest future due time, or the
+ * next 04:00 when new words are waiting on the daily cap. null when nothing is scheduled.
+ */
+export function nextCardAt(rows: Map<string, FoldedRecord>, nowMs: number): number | null {
+	const q = buildQueue(rows, nowMs);
+	let next = q.fresh.length > q.newLeft ? nextDayStart(nowMs) : null;
+	for (const record of rows.values()) {
+		if (!inPractice(record)) continue;
+		const due = dueAt(replayed(record));
+		if (due !== null && due > nowMs && (next === null || due < next)) next = due;
+	}
+	return next;
 }

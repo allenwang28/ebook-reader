@@ -101,6 +101,9 @@ test('formatInterval', () => {
 		[330_000, '5.5m'],
 		[600_000, '10m'],
 		[900_000, '15m'],
+		[3_600_000, '1h'],
+		[3 * 3_600_000, '3h'],
+		[5.5 * 3_600_000, '5.5h'],
 		[86_400_000, '1d'],
 		[4 * 86_400_000, '4d'],
 		[90 * 86_400_000, '3mo'],
@@ -131,4 +134,16 @@ test('dueText for the word list', async () => {
 	assert.equal(at(due(1)), 'due tomorrow');
 	assert.equal(at(due(0)), 'due today');
 	assert.equal(at(due(-3)), 'due today');
+});
+
+test('nextCardText labels by local calendar date', async () => {
+	const { nextCardText } = await import('./card.ts');
+	const local = (d, h, m = 0) => new Date(2026, 0, d, h, m).getTime();
+	const night = local(6, 2, 30);
+	assert.match(nextCardText(local(6, 4), night), /^today, /);
+	assert.match(nextCardText(local(6, 23), night), /^today, /);
+	assert.match(nextCardText(local(7, 4), night), /^tomorrow, /);
+	assert.match(nextCardText(local(7, 4), local(6, 22)), /^tomorrow, /);
+	assert.doesNotMatch(nextCardText(local(14, 4), night), /^(today|tomorrow)/);
+	assert.match(nextCardText(local(14, 4), night), /14/);
 });
