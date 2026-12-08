@@ -3,6 +3,7 @@ import {
 	canonicalUtcNow,
 	nextLocalTimestamp,
 	entryBytes,
+	fitString,
 	getDeviceId,
 	init,
 	MAX_ENTRY_BYTES,
@@ -51,16 +52,12 @@ export function fitWordEntry<T extends LogEntry>(entry: T): T {
 	let data = { ...entry.data };
 	const size = () => entryBytes({ ...entry, data });
 	function trim(text: string, set: (s: string) => void) {
-		const chars = Array.from(text);
-		let lo = 0,
-			hi = chars.length;
-		while (lo < hi) {
-			const mid = Math.ceil((lo + hi) / 2);
-			set(chars.slice(0, mid).join(''));
-			if (size() <= MAX_ENTRY_BYTES) lo = mid;
-			else hi = mid - 1;
-		}
-		set(chars.slice(0, lo).join(''));
+		set(
+			fitString(text, (candidate) => {
+				set(candidate);
+				return size() <= MAX_ENTRY_BYTES;
+			})
+		);
 	}
 	const trimField = (key: string) => {
 		const text = data[key];

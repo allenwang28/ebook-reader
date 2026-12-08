@@ -2,6 +2,7 @@ export * from './types.ts';
 export * from './store.ts';
 export * from './clock.ts';
 export * from './fold.ts';
+export * from './fit.ts';
 import { registerWriteHook } from './store.ts';
 import { sync } from './loop.ts';
 registerWriteHook(() => void sync());
