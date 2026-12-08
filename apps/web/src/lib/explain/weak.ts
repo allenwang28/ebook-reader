@@ -20,7 +20,7 @@ export function weakPoints(rows: Map<string, FoldedRecord>, nowMs: number): stri
     const asked = new Set<string>();
     for (const item of Object.values(record.history)) {
       const d = item.data;
-      if (d.kind === 'vote' && typeof d.chunk === 'string' && typeof d.grammar_id === 'string') {
+      if (d.kind === 'vote' && (d.vote === 1 || d.vote === -1) && typeof d.chunk === 'string' && typeof d.grammar_id === 'string') {
         const k = pointKey(d as { chunk: string; grammar_id: string });
         const prev = votes.get(k);
         if (!prev || compareStamp(prev, item) < 0) votes.set(k, item);
@@ -30,9 +30,8 @@ export function weakPoints(rows: Map<string, FoldedRecord>, nowMs: number): stri
     }
     for (const item of votes.values()) {
       if (!recent(item)) continue;
-      const { grammar_id, vote } = item.data as { grammar_id: string; vote: unknown };
-      if (vote === -1) add(grammar_id, 2);
-      else if (vote === 1) add(grammar_id, -1);
+      const { grammar_id, vote } = item.data as { grammar_id: string; vote: 1 | -1 };
+      add(grammar_id, vote === -1 ? 2 : -1);
     }
     for (const id of asked) add(id, 1);
   }

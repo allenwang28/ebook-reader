@@ -33,29 +33,30 @@ export const differentlyQuestion = (p: GrammarPoint) =>
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function outlineLine(v: unknown): OutlineLine | null {
+export function outlineLine(v: unknown): OutlineLine | null {
   if (!isObj(v) || !Number.isInteger(v.depth) || !isStr(v.text) || !isStr(v.gloss)) return null;
   return { depth: v.depth as number, text: v.text, gloss: v.gloss };
 }
 
-function grammarPoint(v: unknown): GrammarPoint | null {
+export function grammarPoint(v: unknown): GrammarPoint | null {
   if (!isObj(v) || !isStr(v.chunk) || !isStr(v.grammar_id) || !isStr(v.name) || !isStr(v.explain)) return null;
   return { chunk: v.chunk, grammar_id: v.grammar_id, name: v.name, explain: v.explain };
+}
+
+/** Every item parsed, or null if any is malformed. */
+export function allOf<T>(items: unknown[], parse: (v: unknown) => T | null): T[] | null {
+  const out = items.map(parse);
+  return out.some((x) => x === null) ? null : (out as T[]);
 }
 
 /** A well-formed reply, copied field by field, or null. */
 export function parseExplainReply(v: unknown): ExplainReply | null {
   if (!isObj(v) || !isStr(v.model) || !isStr(v.translation) || !Array.isArray(v.outline) || !Array.isArray(v.grammar))
     return null;
-  const outline = v.outline.map(outlineLine);
-  const grammar = v.grammar.map(grammarPoint);
-  if (outline.some((o) => !o) || grammar.some((g) => !g)) return null;
-  return {
-    model: v.model,
-    outline: outline as OutlineLine[],
-    grammar: grammar as GrammarPoint[],
-    translation: v.translation
-  };
+  const outline = allOf(v.outline, outlineLine);
+  const grammar = allOf(v.grammar, grammarPoint);
+  if (!outline || !grammar) return null;
+  return { model: v.model, outline, grammar, translation: v.translation };
 }
 
 async function post(path: string, body: unknown, signal: AbortSignal, fetchFn: typeof fetch): Promise<unknown> {

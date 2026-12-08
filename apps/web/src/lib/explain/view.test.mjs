@@ -70,3 +70,28 @@ test('malformed records and items are ignored', () => {
   assert.equal(v.qa.length, 0);
   assert.equal(v.differently.size, 0);
 });
+
+test('a stored explanation with a corrupt outline line or grammar point is ignored', () => {
+  const corrupt = [
+    { outline: [{ depth: 0, text: '寝ている' }] },
+    { outline: [{ depth: 0.5, text: '寝ている', gloss: 'g' }] },
+    { outline: [null] },
+    { grammar: [{ chunk: '寝ている', grammar_id: 'te_iru', name: 'ている' }] },
+    { grammar: [{ chunk: 1, grammar_id: 'te_iru', name: 'ている', explain: 'e' }] },
+    { grammar: ['te_iru'] }
+  ];
+  for (const patch of corrupt) {
+    assert.equal(explainView(fold([entry('s', 0, 'set', { ...SET.data, ...patch })])).explanation, null, JSON.stringify(patch));
+  }
+});
+
+test('stored items are copied field by field', () => {
+  const extra = entry('s', 0, 'set', {
+    ...SET.data,
+    outline: [{ depth: 0, text: '寝ている', gloss: 'is sleeping', junk: 1 }],
+    grammar: [{ ...SET.data.grammar[0], junk: 2 }]
+  });
+  const e = explainView(fold([extra])).explanation;
+  assert.deepEqual(e.outline, SET.data.outline);
+  assert.deepEqual(e.grammar, SET.data.grammar);
+});

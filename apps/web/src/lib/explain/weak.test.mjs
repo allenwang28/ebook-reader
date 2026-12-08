@@ -58,3 +58,8 @@ test('top 8 with ties broken by id', () => {
   entries.push(vote('r-x', 'c', 'j', -1));
   assert.deepEqual(weakPoints(rows(entries), NOW), ['j', 'a', 'b', 'c', 'd', 'e', 'f', 'g']);
 });
+
+test('a later malformed vote does not hide an earlier 👎', () => {
+  const r = rows([vote('r1', 'c', 'passive', -1, 3), vote('r1', 'c', 'passive', 2, 2), vote('r1', 'c', 'passive', 'x', 1)]);
+  assert.deepEqual(weakPoints(r, NOW), ['passive']);
+});
