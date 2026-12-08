@@ -48,10 +48,13 @@ export function applyGrade(
 	front: string | null,
 	id: string
 ): Replayed {
-	const memory =
-		r.memory && r.lastReviewAt !== null
-			? nextMemory(r.memory, g, Math.max(0, (atMs - r.lastReviewAt) / DAY_MS))
-			: initMemory(g);
+	let memory: Memory;
+	if (r.memory && r.lastReviewAt !== null) {
+		const elapsed = Math.max(0, (atMs - r.lastReviewAt) / DAY_MS);
+		// Same-day steps use the short-term formula; a review-state card never does, even
+		// when it comes due (04:00) less than 24 h after its last review.
+		memory = nextMemory(r.memory, g, elapsed, r.state !== 'review' && elapsed < 1);
+	} else memory = initMemory(g);
 	const next: Replayed = {
 		...r,
 		memory,

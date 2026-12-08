@@ -21,7 +21,7 @@ test('golden vectors', () => {
 	for (const { sequence, steps } of golden.vectors) {
 		let m = null;
 		steps.forEach(({ grade, elapsedDays, s, d, intervalDays: ivl }, i) => {
-			m = i === 0 ? initMemory(grade) : nextMemory(m, grade, elapsedDays);
+			m = i === 0 ? initMemory(grade) : nextMemory(m, grade, elapsedDays, elapsedDays < 1);
 			close(m.s, s, `${sequence} #${i} s`);
 			close(m.d, d, `${sequence} #${i} d`);
 			assert.equal(intervalDays(m.s), ivl, `${sequence} #${i} interval`);

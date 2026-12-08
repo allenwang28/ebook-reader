@@ -59,10 +59,13 @@ function forgetStability(d: number, s: number, r: number): number {
 	return Math.min(Math.max(round8(s / Math.exp(W[17] * W[18])), S_MIN), forgot);
 }
 
-/** Memory after grading `g`, `elapsedDays` (fractional) after the previous review. */
-export function nextMemory(m: Memory, g: Grade, elapsedDays: number): Memory {
+/**
+ * Memory after grading `g`, `elapsedDays` (fractional) after the previous review.
+ * `shortTerm` selects the same-day formula; the caller decides when it applies.
+ */
+export function nextMemory(m: Memory, g: Grade, elapsedDays: number, shortTerm: boolean): Memory {
 	let s: number;
-	if (elapsedDays < 1) s = shortTermStability(m.s, g);
+	if (shortTerm) s = shortTermStability(m.s, g);
 	else {
 		const r = retrievability(elapsedDays, m.s);
 		s = g === 1 ? forgetStability(m.d, m.s, r) : recallStability(m.d, m.s, r, g);

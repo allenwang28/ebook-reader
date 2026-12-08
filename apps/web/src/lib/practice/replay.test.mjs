@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DAY, MIN, T0, mkWord, review } from './test-records.mjs';
 import { applyGrade, dueAt, isLeech, replayWord } from './replay.ts';
-import { intervalDays } from './fsrs.ts';
+import { intervalDays, nextMemory } from './fsrs.ts';
 
 const NEW = replayWord(mkWord('w'));
 
@@ -140,4 +140,31 @@ test('lapses and leech', () => {
 	}
 	assert.equal(r.lapses, 8);
 	assert.equal(isLeech(r), true);
+});
+
+test('a review-state card graded within a day of its last review uses the long-term formula', () => {
+	// Learnt in the evening, graduated, then reviewed the next morning (10 h later).
+	let r = NEW;
+	r = applyGrade(r, 2, T0, null, 'a');
+	r = applyGrade(r, 3, T0 + 6 * MIN, null, 'b');
+	r = applyGrade(r, 3, T0 + 17 * MIN, null, 'c');
+	assert.equal(r.state, 'review');
+	const before = r.memory;
+	const elapsed = (10 * 60 - 17) / (24 * 60);
+	const next = applyGrade(r, 3, T0 + 10 * 60 * MIN, null, 'd');
+	assert.deepEqual(next.memory, nextMemory(before, 3, elapsed, false));
+	assert.notDeepEqual(next.memory, nextMemory(before, 3, elapsed, true));
+	// A lapse the same way runs the forget formula, not the short-term one.
+	const lapse = applyGrade(r, 1, T0 + 10 * 60 * MIN, null, 'e');
+	assert.deepEqual(lapse.memory, nextMemory(before, 1, elapsed, false));
+	assert.equal(lapse.state, 'relearning');
+});
+
+test('learning and relearning steps under a day use the short-term formula', () => {
+	const a = applyGrade(NEW, 3, T0, null, 'a');
+	const b = applyGrade(a, 3, T0 + 10 * MIN, null, 'b');
+	assert.deepEqual(b.memory, nextMemory(a.memory, 3, 10 / (24 * 60), true));
+	const relearn = RELEARN();
+	const back = applyGrade(relearn, 3, T0 + 5 * DAY + 10 * MIN, null, 'c');
+	assert.deepEqual(back.memory, nextMemory(relearn.memory, 3, 10 / (24 * 60), true));
 });
