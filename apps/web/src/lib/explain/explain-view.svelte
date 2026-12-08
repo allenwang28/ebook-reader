@@ -12,7 +12,7 @@
   import { askQuestion, differentlyQuestion, errorText, requestExplain } from './api.ts';
   import { bracketTokens } from './brackets.ts';
   import { explainKey } from './key.ts';
-  import type { GrammarPoint } from './types.ts';
+  import type { ExplainReply, GrammarPoint, QaTurn, StoredExplanation } from './types.ts';
   import { EXPLAIN_TYPE, explainView, pointKey } from './view.ts';
   import { weakPoints } from './weak.ts';
 
@@ -35,21 +35,44 @@
   let question = '';
   let asking = false;
   let askError = '';
+  // What could not be written to the log (it is unavailable, or an entry would not fit) is kept
+  // here for as long as the view is open; the log's own copy wins once it exists.
+  let localExplanation: StoredExplanation | null = null;
+  let localVotes = new Map<string, 1 | -1>();
+  let localDifferently = new Map<string, string>();
+  let localQa: QaTurn[] = [];
 
   $: view = explainView(rows.get(key));
-  $: explanation = view.explanation;
+  $: explanation = view.explanation ?? localExplanation;
+  $: votes = new Map([...view.votes, ...localVotes]);
+  $: differently = new Map([...view.differently, ...localDifferently]);
+  $: qa = [...view.qa, ...localQa];
   $: tokens = explanation ? bracketTokens(explanation.sentence, explanation.outline) : null;
 
   onMount(() => {
+    const skipped = skipKeyDownListener$.getValue();
     skipKeyDownListener$.next(true);
     void start();
-    return () => skipKeyDownListener$.next(false);
+    // Only undo what this view did: a dialog underneath may still want the keys.
+    return () => {
+      if (!skipped) skipKeyDownListener$.next(false);
+    };
   });
 
   onDestroy(() => {
     controller.abort();
     unsubscribe?.();
   });
+
+  // The app compiles with `immutable`: a Set or Map must be replaced, not mutated, to re-render.
+  function without<T extends Set<string> | Map<string, unknown>>(c: T, k: string): T {
+    const copy = (c instanceof Set ? new Set(c) : new Map(c)) as T;
+    copy.delete(k);
+    return copy;
+  }
+
+  /** Waits for a log write; if it fails, keeps the result on screen instead. */
+  const keep = (write: Promise<void>, fallback: () => void) => write.catch(fallback);
 
   const aborted = (e: unknown) => controller.signal.aborted || (e as Error)?.name === 'AbortError';
 
@@ -71,13 +94,21 @@
       return;
     }
     loading = true;
+    let reply: ExplainReply;
     try {
-      const reply = await requestExplain(passage, weakPoints(rows, Date.now()), controller.signal);
-      if (!controller.signal.aborted) await saveExplanation(key, book, passage.sentence, reply);
+      reply = await requestExplain(passage, weakPoints(rows, Date.now()), controller.signal);
+      if (controller.signal.aborted) return;
+      localExplanation = { ...reply, book, sentence: passage.sentence };
     } catch (e) {
       if (!aborted(e)) error = errorText(e);
+      return;
     } finally {
       loading = false;
+    }
+    try {
+      await saveExplanation(key, book, passage.sentence, reply);
+    } catch {
+      // Not saved: it shows from localExplanation until the view closes.
     }
   }
 
@@ -87,11 +118,11 @@
     pendingVotes = new Set(pendingVotes).add(k);
     try {
       await recordVote(key, p, value);
+      localVotes = without(localVotes, k);
     } catch {
-      // Nothing to show: the vote simply did not change.
+      localVotes = new Map(localVotes).set(k, value);
     } finally {
-      pendingVotes.delete(k);
-      pendingVotes = pendingVotes;
+      pendingVotes = without(pendingVotes, k);
     }
   }
 
@@ -99,8 +130,7 @@
     const k = pointKey(p);
     if (!explanation || pendingAlts.has(k)) return;
     pendingAlts = new Set(pendingAlts).add(k);
-    altErrors.delete(k);
-    altErrors = altErrors;
+    altErrors = without(altErrors, k);
     try {
       const reply = await askQuestion(
         {
@@ -113,12 +143,13 @@
         },
         controller.signal
       );
-      if (!controller.signal.aborted) await recordDifferently(key, p, reply.answer);
+      if (!controller.signal.aborted) await keep(recordDifferently(key, p, reply.answer), () => {
+        localDifferently = new Map(localDifferently).set(k, reply.answer);
+      });
     } catch (e) {
       if (!aborted(e)) altErrors = new Map(altErrors).set(k, errorText(e));
     } finally {
-      pendingAlts.delete(k);
-      pendingAlts = pendingAlts;
+      pendingAlts = without(pendingAlts, k);
     }
   }
 
@@ -134,13 +165,15 @@
           before: passage.before,
           after: passage.after,
           explanation,
-          thread: view.qa,
+          thread: qa,
           question: q
         },
         controller.signal
       );
       if (!controller.signal.aborted) {
-        await recordQa(key, q, reply.answer, reply.grammar_ids);
+        await keep(recordQa(key, q, reply.answer, reply.grammar_ids), () => {
+          localQa = [...localQa, { q, a: reply.answer }];
+        });
         question = '';
       }
     } catch (e) {
@@ -183,7 +216,7 @@
 
     {#each explanation.grammar as p}
       {@const k = pointKey(p)}
-      {@const v = view.votes.get(k)}
+      {@const v = votes.get(k)}
       <section class="explain__point" data-explain-point data-grammar-id={p.grammar_id}>
         <div class="explain__phead">
           <span><b lang="ja">{p.chunk}</b> · {p.name}</span>
@@ -205,10 +238,10 @@
           </span>
         </div>
         <div class="explain__pbody">{p.explain}</div>
-        {#if view.differently.has(k)}
+        {#if differently.has(k)}
           <div class="explain__alt" data-explain-alt>
             <b>Explained differently</b>
-            <div>{view.differently.get(k)}</div>
+            <div>{differently.get(k)}</div>
           </div>
         {:else if v === -1}
           <button
@@ -229,7 +262,7 @@
 
     <p class="explain__translation">{explanation.translation}</p>
 
-    {#each view.qa as turn}
+    {#each qa as turn}
       <div class="explain__q">{turn.q}</div>
       <div class="explain__a" data-explain-answer>{turn.a}</div>
     {/each}
@@ -239,7 +272,7 @@
         type="text"
         data-explain-ask
         maxlength="500"
-        placeholder={view.qa.length ? 'Ask another…' : 'Ask about this sentence…'}
+        placeholder={qa.length ? 'Ask another…' : 'Ask about this sentence…'}
         bind:value={question}
         disabled={asking}
       />
