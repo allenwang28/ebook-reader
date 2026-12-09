@@ -21,7 +21,8 @@ export interface SaveContext {
 	book: string;
 	sentence: string;
 	surface: string;
-	app?: 'reader' | 'video';
+	app?: 'reader' | 'video' | 'vn';
+	location?: string;
 }
 export interface SavedWord {
 	expression: string;

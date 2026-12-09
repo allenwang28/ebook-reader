@@ -11,7 +11,7 @@ export interface Front {
 	wordBelow: boolean;
 }
 export interface Source {
-	app: 'reader' | 'video';
+	app: 'reader' | 'video' | 'vn';
 	title: string;
 	lastAt: number;
 }
@@ -64,7 +64,7 @@ export function sourcesOf(record: FoldedRecord): Source[] {
 	for (const h of sortedHistory(record)) {
 		const title = text(h.data.book);
 		if (!isContext(h) || !title) continue;
-		const app = h.data.app === 'video' ? 'video' : 'reader';
+		const app = h.data.app === 'video' ? 'video' : h.data.app === 'vn' ? 'vn' : 'reader';
 		latest.set(app + '\0' + title, { app, title, lastAt: Date.parse(h.at) });
 	}
 	return [...latest.values()].sort((a, b) => b.lastAt - a.lastAt);

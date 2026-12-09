@@ -95,6 +95,19 @@ test('sources omit empty titles, most recent first; look-up count', () => {
 	assert.deepEqual(sourcesOf(mkWord('x')), []);
 });
 
+test('sources keep vn separate from reader and video', () => {
+	const rec = mkWord('犬\0いぬ', [
+		item('saved', T0, 'a', '', { book: 'Story' }),
+		item('seen', T0 + DAY, 'b', '', { book: 'Story', app: 'vn' }),
+		item('seen', T0 + 2 * DAY, 'c', '', { book: 'Story', app: 'video' })
+	]);
+	assert.deepEqual(sourcesOf(rec), [
+		{ app: 'video', title: 'Story', lastAt: T0 + 2 * DAY },
+		{ app: 'vn', title: 'Story', lastAt: T0 + DAY },
+		{ app: 'reader', title: 'Story', lastAt: T0 }
+	]);
+});
+
 test('formatInterval', () => {
 	const cases = [
 		[60_000, '1m'],

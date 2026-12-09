@@ -129,7 +129,7 @@
 
       {#if sources.length || againCount > 0}
         <div class="practice-card__ctx">
-          {#each sources as s, i}{i ? ' · ' : ''}{s.app === 'video' ? '🎬' : '📖'} {s.title}, {ago(s.lastAt)}{/each}{#if againCount > 0}{sources.length ? ' · ' : ''}Looked up again {againCount}×{/if}
+          {#each sources as s, i}{i ? ' · ' : ''}{s.app === 'video' ? '🎬' : s.app === 'vn' ? 'VN' : '📖'} {s.title}, {ago(s.lastAt)}{/each}{#if againCount > 0}{sources.length ? ' · ' : ''}Looked up again {againCount}×{/if}
         </div>
       {/if}
       {#if others.length}

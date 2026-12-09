@@ -77,6 +77,17 @@ test('intent is serialized, saved and seen contexts distinguish apps', async () 
 	assert.deepEqual(unsave.data, { saved: false });
 	assert.equal(get(savedWords).size, 0);
 });
+test("app 'vn' with location lands in set, saved and seen entries", async () => {
+	const h = makeHead('VN', 'vn');
+	const vnCtx = ctx({ app: 'vn', location: 'mini:start_1' });
+	await setWordSaved(h, true, vnCtx);
+	await recordSeen([h], vnCtx);
+	const rows = await (await openSyncDb()).getAll('outbox');
+	const [set, history, seen] = rows;
+	assert.equal(set.data.location, 'mini:start_1');
+	assert.deepEqual(history.data, { kind: 'saved', ...vnCtx });
+	assert.deepEqual(seen.data, { kind: 'seen', ...vnCtx });
+});
 test('intent before init loads persisted stars and preserves other words', async () => {
 	const a = makeHead('A', ''),
 		b = makeHead('B', '');
